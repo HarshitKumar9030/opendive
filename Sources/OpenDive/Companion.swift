@@ -1,0 +1,745 @@
+import AppKit
+import QuartzCore
+
+/// Skydive-style on-screen companion:
+///   • a soft blue glass tile (the OpenDive logo's stacked diamond) carrying the OpenDive arrow.
+///     It rides just below-right of the agent's cursor, so the real cursor hotspot and the
+///     target stay visible, and its arrow points back at the hotspot.
+///   • a compact light status pill under it ("Working ■"); ■ stops the task.
+///   • a black caption bubble for what the model says and for the final result.
+///
+/// None of the panels can become key or activate OpenDive; all of them ignore the mouse
+/// except the pill, and only while a task is running (for its stop button).
+@MainActor final class Companion {
+    enum State: Equatable { case working(String), thinking(String), done, stopped, failed }
+
+    var onStop: (() -> Void)?
+    /// × on the companion: Skydive's "Stop and hide composer".
+    var onClose: (() -> Void)?
+
+    private let buddy = OverlayPanel()
+    private let pill = OverlayPanel()
+    private let bubble = OverlayPanel()
+    /// Skydive's × on the companion: stop the task and hide.
+    private let closer = OverlayPanel()
+    private let buddyView = BuddyView()
+    private let pillView = PillView()
+    private let captionView = CaptionView()
+
+    private var tip: CGPoint?             // AppKit global coordinates (y up)
+    private var state: State = .done
+    private var finished = false           // final text is on screen; ignore late speech
+    private var fade: DispatchWorkItem?
+    private var speechTimer: DispatchWorkItem?
+    private var sayText: String?
+
+    /// Skydive's stop reasons, shown verbatim.
+    static let stopReasons: Set<String> = ["Escape pressed twice", "Stop shortcut pressed", "Stopped from the Dock",
+                                           "Stopped from composer", "Stopped from the menu", "Blocked or interrupted by user input."]
+
+    /// Space kept around each drawn shape inside its panel, for shadows.
+    static let margin: CGFloat = 14
+
+    init() {
+        buddy.contentView = buddyView
+        // Drag the blossom (and its pill/caption) out of the way.
+        buddyView.onDrag = { [weak self] dx, dy in
+            guard let self, let t = self.tip else { return }
+            self.tip = CGPoint(x: t.x + dx, y: t.y + dy)
+            self.layout(); self.showAll()
+        }
+        pill.contentView = pillView
+        bubble.contentView = captionView
+        pillView.onStop = { [weak self] in self?.onStop?() }
+        pillView.toolTip = "Command Shift Period to stop"
+        let x = CircleButton(symbol: "xmark", diameter: 24) { [weak self] in self?.onClose?(); self?.hide() }
+        x.toolTip = "Stop and hide composer"
+        x.frame.origin = NSPoint(x: Self.margin / 2, y: Self.margin / 2)
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 24 + Self.margin, height: 24 + Self.margin))
+        host.addSubview(x)
+        closer.contentView = host
+        closer.ignoresMouseEvents = false
+    }
+
+    private var busy: Bool {
+        switch state { case .working, .thinking: return true; default: return false }
+    }
+
+    // MARK: public
+
+    /// Moves the companion next to `quartz` (top-left origin global point), the agent's cursor.
+    func point(at quartz: CGPoint) {
+        guard let primary = NSScreen.screens.first else { return }
+        tip = CGPoint(x: quartz.x, y: primary.frame.maxY - quartz.y)
+        layout(); showAll()
+    }
+
+    func status(_ text: String, working: Bool) {
+        apply(working ? .working(text) : .done)
+    }
+
+    func thinking(_ on: Bool) {
+        switch state {
+        case .working(let t) where on: apply(.thinking(t))
+        case .thinking(let t) where !on: apply(.working(t))
+        default: break
+        }
+    }
+
+    /// Shows a whole message as it is (clears the bubble with "").
+    func say(_ text: String) {
+        guard !finished else { return }
+        speechTimer?.cancel(); speechTimer = nil
+        setCaption(text)
+    }
+
+    /// Streamed Live speech: cumulative and often cut off, so it is transient. Finished sentences
+    /// show at once; an unfinished tail only after the stream has been quiet for a moment, so raw
+    /// fragments never flash. `finish` always replaces it, and the next action clears it.
+    func speak(_ text: String) {
+        guard !finished else { return }
+        // A `say` line was already shown whole by acting(_:); do not re-stream it.
+        if let sayText, text.trimmingCharacters(in: .whitespacesAndNewlines) == sayText { return }
+        speechTimer?.cancel(); speechTimer = nil
+        let complete = Self.completeSentences(text)
+        if !complete.isEmpty { setCaption(complete) }
+        let full = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard full != complete, !full.isEmpty else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.finished else { return }
+            self.setCaption(full + "…")
+        }
+        speechTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+    }
+
+    /// A command line started. `say` lines arrive as captions next; any other action makes
+    /// what was said stale, so it is cleared after a short grace period.
+    func acting(_ line: String) {
+        speechTimer?.cancel(); speechTimer = nil
+        // say/wait/ink lines do not make what was said stale.
+        let verb = line.lowercased().split(separator: " ").first.map(String.init) ?? ""
+        if verb == "say" {
+            // `say TEXT` is a whole message: show it at once.
+            let text = String(line.dropFirst(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+            sayText = text
+            if !finished, !text.isEmpty { setCaption(text) }
+            return
+        }
+        guard !["say", "wait", "sleep", "rect", "circle", "line", "arrow", "label", "clear"].contains(verb) else { return }
+        let shown = captionView.text
+        guard !shown.isEmpty, !finished else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.finished, self.captionView.text == shown else { return }
+            self.setCaption("")
+        }
+        speechTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+    }
+
+    /// Shows the final message (the full `done` summary or the reason it stopped), then fades out.
+    func finish(_ text: String, error: Bool) {
+        speechTimer?.cancel(); speechTimer = nil
+        finished = false
+        if error {
+            apply(Self.stopReasons.contains(text) || text.hasPrefix("Stopped") ? .stopped : .failed)
+        } else {
+            apply(.done)
+        }
+        setCaption(text)
+        finished = true
+        let reading = min(20, 5 + Double(text.count) * 0.07)
+        scheduleFade(after: reading)
+    }
+
+    func hide() {
+        SystemCursor.hidden = false
+        for p in [buddy, pill, bubble, closer] { p.orderOut(nil) }
+        tip = nil
+    }
+
+    // MARK: state
+
+    private func apply(_ new: State) {
+        if case .working = new { finished = false }
+        if case .thinking = new { finished = false }
+        state = new
+        pillView.state = new
+        buddyView.busy = {
+            switch new { case .working, .thinking: return true; default: return false }
+        }()
+        pill.ignoresMouseEvents = !pillView.showsStop
+        // The blossom sits on the agent's click point: draggable only while listening or finished,
+        // never while the agent may click through it.
+        buddy.ignoresMouseEvents = {
+            switch new { case .working(let t): return t != "Listening"; case .thinking: return true; default: return false }
+        }()
+        SystemCursor.hidden = buddy.ignoresMouseEvents && buddy.isVisible
+        if tip == nil { restNearMouse() }
+        layout(); showAll()
+    }
+
+    private func setCaption(_ text: String) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean == captionView.text { return }
+        captionView.text = clean
+        if tip == nil { restNearMouse() }
+        layout(); showAll()
+    }
+
+    // MARK: layout
+
+    private func restNearMouse() {
+        let m = NSEvent.mouseLocation
+        tip = CGPoint(x: m.x, y: m.y)
+    }
+
+    private func showAll() {
+        if let fade { fade.cancel(); self.fade = nil }
+        for p in [buddy, pill] { p.alphaValue = 1; p.orderFrontRegardless() }
+        if busy { closer.alphaValue = 1; closer.orderFrontRegardless() } else { closer.orderOut(nil) }
+        if captionView.text.isEmpty {
+            bubble.orderOut(nil)
+        } else {
+            bubble.alphaValue = 1; bubble.orderFrontRegardless()
+        }
+    }
+
+    private func scheduleFade(after seconds: Double) {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.5
+                for p in [self.buddy, self.pill, self.bubble, self.closer] { p.animator().alphaValue = 0 }
+            }, completionHandler: { Task { @MainActor in self.hide() } })
+        }
+        fade = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
+    /// Skydive layout: the blossom sits on the cursor (pointer tip on the hotspot), the status
+    /// pill is centred right under it, and the black caption (with its dot) is centred below
+    /// the pill. Near the bottom of the screen the pill and caption go above the blossom.
+    private func layout() {
+        guard let tip else { return }
+        let screen = NSScreen.screens.first { NSPointInRect(tip, $0.frame) } ?? NSScreen.main
+        let v = (screen?.visibleFrame ?? .zero).insetBy(dx: 8, dy: 8)
+        let m = Self.margin
+        let e = BuddyView.tileExtent
+        let c = CGPoint(x: tip.x + BuddyView.tipToCenter.x, y: tip.y + BuddyView.tipToCenter.y)
+
+        let side = e + 2 * m + 20   // room for the glow
+        buddy.setFrame(NSRect(x: c.x - side / 2, y: c.y - side / 2, width: side, height: side), display: false)
+
+        let cs = NSSize(width: 24 + m, height: 24 + m)
+        // On the top tile's upper-left edge (the diamond has no corner there).
+        let edge = CGPoint(x: c.x - e * 0.3, y: c.y + e * BuddyView.squash * 0.2 + BuddyView.stack / 2 + 3)
+        closer.setFrame(NSRect(x: edge.x - cs.width / 2, y: edge.y - cs.height / 2,
+                               width: cs.width, height: cs.height), display: false)
+
+        let pillSize = pillView.intrinsicContentSize
+        let capSize = captionView.text.isEmpty ? .zero
+            : captionView.fittingSize(maxWidth: min(620, v.width - 40), maxHeight: v.height * 0.4)
+        let overlap: CGFloat = 6, gap: CGFloat = 26
+        let below = c.y - e / 2 + overlap - pillSize.height - (capSize == .zero ? 0 : gap + capSize.height) >= v.minY
+
+        func centred(_ w: CGFloat) -> CGFloat { min(max(c.x - w / 2, v.minX), v.maxX - w) }
+        let pf = NSRect(x: centred(pillSize.width),
+                        y: below ? c.y - e / 2 + overlap - pillSize.height : c.y + e / 2 - overlap,
+                        width: pillSize.width, height: pillSize.height)
+        pill.setFrame(pf.insetBy(dx: -m, dy: -m), display: false)
+
+        guard capSize != .zero else { return }
+        // Skydive centres the capsule together with its dot under the blossom.
+        var cf = NSRect(x: min(max(c.x - capSize.width / 2, v.minX), v.maxX - capSize.width),
+                        y: below ? pf.minY - gap - capSize.height : pf.maxY + gap,
+                        width: capSize.width, height: capSize.height)
+        cf.origin.y = min(max(cf.origin.y, v.minY), v.maxY - cf.height)
+        bubble.setFrame(cf.insetBy(dx: -m, dy: -m), display: true)
+    }
+}
+
+// MARK: - Panels
+
+/// Borderless, non-activating, never key, joins every Space and full-screen apps.
+final class OverlayPanel: NSPanel {
+    init() {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        level = .screenSaver
+        isOpaque = false; backgroundColor = .clear; hasShadow = false
+        ignoresMouseEvents = true
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = true
+        isReleasedWhenClosed = false
+        animationBehavior = .none
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+    }
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+private extension NSColor {
+    static func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: r / 255, green: g / 255, blue: b / 255, alpha: a)
+    }
+}
+
+// MARK: - Buddy (logo tile + arrow)
+
+/// OpenDive's companion, drawn from the app icon: two stacked glass "tiles" (rounded,
+/// isometric diamonds; cyan over deep blue) with the logo's curved navy arrow on top.
+/// The arrow's tip sits on the agent's cursor hotspot.
+final class BuddyView: NSView {
+    /// Width of the tiles.
+    static let tileExtent: CGFloat = 70
+    /// Offset from the pointer tip to the tile centre (AppKit, y up).
+    static let tipToCenter = CGPoint(x: 9, y: -9)
+    /// Isometric squash of the diamond (height / width), like the icon.
+    static let squash: CGFloat = 0.8
+    /// The lower tile sits this far below the upper one.
+    static let stack: CGFloat = 8
+
+    private let float = CALayer()
+    private let glow = CAShapeLayer()
+    private let base = CAGradientLayer()
+    private let baseMask = CAShapeLayer()
+    private let baseRim = CAShapeLayer()
+    private let top = CALayer()
+    private let face = CAGradientLayer()
+    private let faceMask = CAShapeLayer()
+    private let sheen = CAGradientLayer()
+    private let sheenMask = CAShapeLayer()
+    private let rim = CAShapeLayer()
+    private let pointer = CAGradientLayer()
+    private let pointerMask = CAShapeLayer()
+    private let pointerShadow = CAShapeLayer()
+
+    /// Kept for the layout code; the pointer always points up-left.
+    var pointAngle: CGFloat = 0
+    var onDrag: ((CGFloat, CGFloat) -> Void)?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    /// Only the tiles take the mouse; clicks around them go to the app underneath.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let p = convert(point, from: superview)
+        let (upper, lower) = boxes()
+        return Self.tilePath(in: upper).contains(p) || Self.tilePath(in: lower).contains(p) ? self : nil
+    }
+    override func mouseDown(with event: NSEvent) { NSCursor.closedHand.push() }
+    override func mouseDragged(with event: NSEvent) { onDrag?(event.deltaX, -event.deltaY) }
+    override func mouseUp(with event: NSEvent) { NSCursor.pop() }
+
+    var busy = false {
+        didSet { if busy != oldValue { updateMotion() } }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        build()
+        updateMotion()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        let s = window?.backingScaleFactor ?? 2
+        func walk(_ l: CALayer) { l.contentsScale = s; l.sublayers?.forEach(walk) }
+        if let layer { walk(layer) }
+    }
+
+    private func boxes() -> (upper: CGRect, lower: CGRect) {
+        let w = Self.tileExtent, h = w * Self.squash
+        let upper = CGRect(x: bounds.midX - w / 2, y: bounds.midY - h / 2 + Self.stack / 2, width: w, height: h)
+        return (upper, upper.offsetBy(dx: 0, dy: -Self.stack))
+    }
+
+    /// A diamond inscribed in `r` with softly rounded corners.
+    static func tilePath(in r: CGRect) -> CGPath {
+        let pts = [CGPoint(x: r.midX, y: r.maxY), CGPoint(x: r.maxX, y: r.midY),
+                   CGPoint(x: r.midX, y: r.minY), CGPoint(x: r.minX, y: r.midY)]
+        let radius = r.width * 0.17
+        let path = CGMutablePath()
+        let start = CGPoint(x: (pts[3].x + pts[0].x) / 2, y: (pts[3].y + pts[0].y) / 2)
+        path.move(to: start)
+        for k in 0..<4 {
+            path.addArc(tangent1End: pts[k], tangent2End: pts[(k + 1) % 4], radius: radius)
+        }
+        path.closeSubpath()
+        return path
+    }
+
+    /// The logo's arrow: tip at (0,0) pointing up-left, a straight upper edge, and a concave
+    /// sweep from the right corner down to the lower corner. y up.
+    static func pointerPath(size s: CGFloat) -> CGPath {
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: s * 0.03, y: -s * 0.12))
+        path.addQuadCurve(to: CGPoint(x: s * 0.14, y: -s * 0.02), control: CGPoint(x: 0, y: 0))
+        path.addLine(to: CGPoint(x: s * 0.93, y: -s * 0.30))
+        path.addQuadCurve(to: CGPoint(x: s * 0.92, y: -s * 0.44), control: CGPoint(x: s * 1.04, y: -s * 0.36))
+        // Concave inner sweep (the icon's signature curve).
+        path.addCurve(to: CGPoint(x: s * 0.46, y: -s * 0.90),
+                      control1: CGPoint(x: s * 0.70, y: -s * 0.50), control2: CGPoint(x: s * 0.58, y: -s * 0.62))
+        path.addQuadCurve(to: CGPoint(x: s * 0.33, y: -s * 0.90), control: CGPoint(x: s * 0.40, y: -s * 1.02))
+        path.closeSubpath()
+        return path
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        float.frame = bounds; top.frame = bounds
+        let (upper, lower) = boxes()
+        let upperPath = Self.tilePath(in: upper), lowerPath = Self.tilePath(in: lower)
+        glow.path = lowerPath
+        for l in [base, face, sheen, pointer] as [CALayer] { l.frame = bounds }
+        for m in [baseMask, faceMask, sheenMask, pointerMask] { m.frame = bounds }
+        baseMask.path = lowerPath; baseRim.path = lowerPath
+        faceMask.path = upperPath; rim.path = upperPath
+        // Sheen: the upper-left half of the top face.
+        sheenMask.path = Self.tilePath(in: upper.insetBy(dx: upper.width * 0.12, dy: upper.height * 0.12))
+        // Pointer, centred on the top face; its tip is at -tipToCenter from the view centre.
+        let tip = CGPoint(x: bounds.midX - Self.tipToCenter.x, y: bounds.midY - Self.tipToCenter.y + Self.stack / 2)
+        var t = CGAffineTransform(translationX: tip.x, y: tip.y)
+        let arrow = Self.pointerPath(size: 26).copy(using: &t)
+        pointerMask.path = arrow; pointerShadow.path = arrow
+        CATransaction.commit()
+    }
+
+    private func build() {
+        guard let root = layer else { return }
+        root.addSublayer(float)
+
+        // Soft cyan-blue glow under the stack.
+        glow.fillColor = NSColor.rgb(40, 120, 240, 0.35).cgColor
+        glow.shadowColor = NSColor.rgb(40, 150, 255).cgColor
+        glow.shadowOpacity = 0.45; glow.shadowRadius = 10; glow.shadowOffset = CGSize(width: 0, height: -3)
+
+        // Lower tile: deep blue, like the icon's base layer.
+        base.colors = [NSColor.rgb(70, 140, 245, 0.92).cgColor, NSColor.rgb(30, 80, 220, 0.95).cgColor]
+        base.startPoint = CGPoint(x: 0.5, y: 1); base.endPoint = CGPoint(x: 0.5, y: 0)
+        base.mask = baseMask
+        baseRim.fillColor = NSColor.clear.cgColor
+        baseRim.strokeColor = NSColor(white: 1, alpha: 0.55).cgColor; baseRim.lineWidth = 1
+
+        // Upper tile: bright cyan glass fading to sky blue.
+        face.colors = [NSColor.rgb(150, 240, 255, 0.95).cgColor,
+                       NSColor.rgb(80, 210, 250, 0.93).cgColor,
+                       NSColor.rgb(45, 160, 248, 0.93).cgColor]
+        face.locations = [0, 0.5, 1]
+        face.startPoint = CGPoint(x: 0.5, y: 1); face.endPoint = CGPoint(x: 0.5, y: 0)
+        face.mask = faceMask
+        sheen.colors = [NSColor(white: 1, alpha: 0.45).cgColor, NSColor(white: 1, alpha: 0).cgColor]
+        sheen.startPoint = CGPoint(x: 0.3, y: 0.9); sheen.endPoint = CGPoint(x: 0.6, y: 0.45)
+        sheen.mask = sheenMask
+        rim.fillColor = NSColor.clear.cgColor
+        rim.strokeColor = NSColor(white: 1, alpha: 0.85).cgColor; rim.lineWidth = 1.2
+
+        // Navy arrow with a top-to-bottom gradient, as in the logo.
+        pointerShadow.fillColor = NSColor.rgb(5, 30, 80, 0.4).cgColor
+        pointerShadow.shadowColor = NSColor.rgb(5, 30, 80).cgColor
+        pointerShadow.shadowOpacity = 0.35; pointerShadow.shadowRadius = 2
+        pointerShadow.shadowOffset = CGSize(width: 0, height: -1.5)
+        pointer.colors = [NSColor.rgb(14, 78, 140).cgColor, NSColor.rgb(8, 28, 78).cgColor]
+        pointer.startPoint = CGPoint(x: 0.5, y: 1); pointer.endPoint = CGPoint(x: 0.5, y: 0)
+        pointer.mask = pointerMask
+
+        for l in [glow, base, baseRim] as [CALayer] { float.addSublayer(l) }
+        float.addSublayer(top)
+        for l in [face, sheen, rim, pointerShadow, pointer] as [CALayer] { top.addSublayer(l) }
+    }
+
+    private func updateMotion() {
+        glow.removeAllAnimations(); top.removeAllAnimations(); face.removeAllAnimations()
+        let breathe = CABasicAnimation(keyPath: "shadowOpacity")
+        breathe.fromValue = busy ? 0.35 : 0.25; breathe.toValue = busy ? 0.8 : 0.45
+        breathe.duration = busy ? 0.9 : 1.8
+        breathe.autoreverses = true; breathe.repeatCount = .infinity
+        breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        glow.add(breathe, forKey: "breathe")
+        guard busy else { return }
+        // Working: the top tile floats a little above the base, and its light shifts.
+        let lift = CABasicAnimation(keyPath: "transform.translation.y")
+        lift.fromValue = 0; lift.toValue = 2.5
+        lift.duration = 0.9; lift.autoreverses = true; lift.repeatCount = .infinity
+        lift.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        top.add(lift, forKey: "lift")
+        let shift = CABasicAnimation(keyPath: "locations")
+        shift.fromValue = [0, 0.5, 1]; shift.toValue = [0, 0.3, 1]
+        shift.duration = 1.4; shift.autoreverses = true; shift.repeatCount = .infinity
+        face.add(shift, forKey: "shift")
+    }
+}
+
+extension Companion {
+    /// The leading run of finished sentences in streamed speech ("" while none is finished).
+    nonisolated static func completeSentences(_ text: String, final: Bool = false) -> String {
+        let enders: Set<Character> = ["。", "！", "？", "!", "?", ".", "…", "；", ";"]
+        var end: String.Index?
+        var i = text.startIndex
+        while i < text.endIndex {
+            let c = text[i]
+            let next = text.index(after: i)
+            // "." ends a sentence only before whitespace (not 3.5 or play2048.co); at the very end
+            // of a stream more digits may follow, so it counts there only when the text is final.
+            if enders.contains(c), c != "." || (next == text.endIndex ? final : text[next].isWhitespace) {
+                end = next
+            }
+            i = next
+        }
+        guard let end else { return "" }
+        return String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The OpenDive pointer: rounded arrow with a notch, tip at the origin's top-left, y up.
+    /// Path from the original OpenDive PointerArtwork.
+    static func arrowPath(scale s: CGFloat) -> CGPath {
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * s, y: -y * s) }
+        let a = CGMutablePath()
+        a.move(to: p(0, 0))
+        a.addQuadCurve(to: p(3.7, 0.36), control: p(1.0, 0))
+        a.addLine(to: p(28.6, 9.82))
+        a.addCurve(to: p(28.8, 14.7), control1: p(31.2, 10.8), control2: p(31.35, 13.66))
+        a.addLine(to: p(18.9, 18.7))
+        a.addQuadCurve(to: p(17.6, 20.02), control: p(18.0, 19.1))
+        a.addLine(to: p(13.16, 30.0))
+        a.addCurve(to: p(8.31, 29.6), control1: p(12.08, 32.48), control2: p(9.15, 32.17))
+        a.addLine(to: p(0.24, 3.5))
+        a.addQuadCurve(to: p(0, 0), control: p(0, 2.2))
+        a.closeSubpath()
+        return a
+    }
+}
+
+// MARK: - Pill
+
+final class PillView: NSView {
+    var onStop: (() -> Void)?
+    var state: Companion.State = .done {
+        didSet { if state != oldValue { refresh() } }
+    }
+    var showsStop: Bool {
+        switch state { case .working, .thinking: return true; default: return false }
+    }
+
+    private let spinner = CAShapeLayer()
+    private static let height: CGFloat = 28
+    private static let font = NSFont.systemFont(ofSize: 13, weight: .medium)
+
+    private var title: String {
+        switch state {
+        case .working(let t), .thinking(let t): return t
+        // Skydive's pill copy.
+        case .done: return "Completed"
+        case .stopped: return "Stopped"
+        case .failed: return "Couldn’t finish"
+        }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        spinner.fillColor = NSColor.clear.cgColor
+        spinner.strokeColor = NSColor.rgb(36, 128, 246).cgColor
+        spinner.lineWidth = 2; spinner.lineCap = .round
+        spinner.strokeStart = 0; spinner.strokeEnd = 0.7
+        spinner.path = CGPath(ellipseIn: CGRect(x: 1, y: 1, width: 10, height: 10), transform: nil)
+        spinner.bounds = CGRect(x: 0, y: 0, width: 12, height: 12)
+        refresh()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override var intrinsicContentSize: NSSize {
+        let w = (title as NSString).size(withAttributes: [.font: Self.font]).width
+        // Skydive: [14][icon 14 + 6 when finished][text][8 | stop 20][4] or [14] at the end.
+        return NSSize(width: ceil(14 + (showsIcon ? 20 : 0) + w + (showsStop ? 8 + 20 + 4 : 14)), height: Self.height)
+    }
+
+    private var showsIcon: Bool { !showsStop }
+    private var capsule: NSRect { bounds.insetBy(dx: Companion.margin, dy: Companion.margin) }
+    private var stopRect: NSRect {
+        NSRect(x: capsule.maxX - 4 - 20, y: capsule.midY - 10, width: 20, height: 20)
+    }
+
+    private func refresh() {
+        spinner.removeAllAnimations()
+        spinner.isHidden = !showsStop
+        if case .thinking = state {
+            spinner.strokeEnd = 0.7
+            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+            spin.fromValue = 0; spin.toValue = -2 * Double.pi; spin.duration = 0.9; spin.repeatCount = .infinity
+            spinner.add(spin, forKey: "spin")
+        } else if case .working = state {
+            spinner.strokeEnd = 0.7
+            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+            spin.fromValue = 0; spin.toValue = -2 * Double.pi; spin.duration = 1.6; spin.repeatCount = .infinity
+            spinner.add(spin, forKey: "spin")
+        }
+        needsLayout = true; needsDisplay = true
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        spinner.contentsScale = window?.backingScaleFactor ?? 2
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        spinner.position = CGPoint(x: capsule.minX + 12 + 7, y: capsule.midY)
+        CATransaction.commit()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = capsule
+        let shape = NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2)
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor(white: 0, alpha: 0.18); shadow.shadowBlurRadius = 8
+        shadow.shadowOffset = NSSize(width: 0, height: -2)
+        shadow.set()
+        NSColor(white: 0.99, alpha: 0.94).setFill(); shape.fill()
+        NSGraphicsContext.restoreGraphicsState()
+        NSColor(white: 0, alpha: 0.07).setStroke(); shape.lineWidth = 0.5; shape.stroke()
+
+        // Leading status icon (the spinner layer covers the working states).
+        let icon = NSRect(x: r.minX + 14, y: r.midY - 7, width: showsIcon ? 14 : 0, height: 14)
+        switch state {
+        case .done: drawSymbol("checkmark.circle.fill", in: icon, color: NSColor.rgb(38, 168, 92))
+        case .stopped: drawSymbol("stop.circle.fill", in: icon, color: NSColor(white: 0.45, alpha: 1))
+        case .failed: drawSymbol("exclamationmark.circle.fill", in: icon, color: NSColor.rgb(226, 72, 60))
+        default: break
+        }
+
+        let attrs: [NSAttributedString.Key: Any] = [.font: Self.font, .foregroundColor: NSColor(white: 0.1, alpha: 1), .kern: -0.1]
+        let size = (title as NSString).size(withAttributes: attrs)
+        (title as NSString).draw(at: NSPoint(x: icon.maxX + (showsIcon ? 6 : 0), y: r.midY - size.height / 2 + 0.5), withAttributes: attrs)
+
+        if showsStop {
+            let s = stopRect
+            NSColor(white: 0.04, alpha: 1).setFill()
+            NSBezierPath(ovalIn: s).fill()
+            NSColor.white.setFill()
+            NSBezierPath(roundedRect: s.insetBy(dx: 6.5, dy: 6.5), xRadius: 1.2, yRadius: 1.2).fill()
+        }
+    }
+
+    private func drawSymbol(_ name: String, in rect: NSRect, color: NSColor) {
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+            .applying(.init(paletteColors: [.white, color]))
+        guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return }
+        img.draw(in: rect)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        showsStop && stopRect.insetBy(dx: -6, dy: -6).contains(convert(point, from: superview)) ? self : nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if showsStop && stopRect.insetBy(dx: -6, dy: -6).contains(convert(event.locationInWindow, from: nil)) { onStop?() }
+    }
+}
+
+// MARK: - Caption
+
+final class CaptionView: NSView {
+    var text = "" { didSet { if text != oldValue { needsDisplay = true } } }
+
+    private static let padH: CGFloat = 22, padV: CGFloat = 10
+    private static let font = NSFont.systemFont(ofSize: 22, weight: .medium)
+    /// Room on the right for Skydive's black dot (12 pt gap + 20 pt dot).
+    static let dotSpace: CGFloat = 32
+
+    private var attributed: NSAttributedString {
+        let para = NSMutableParagraphStyle()
+        para.lineBreakMode = .byWordWrapping
+        para.lineHeightMultiple = 1.05
+        para.lineBreakStrategy = [.standard]
+        return NSAttributedString(string: text, attributes: [
+            .font: Self.font, .foregroundColor: NSColor.white, .paragraphStyle: para,
+        ])
+    }
+
+    private func textHeight(width: CGFloat) -> CGFloat {
+        ceil(attributed.boundingRect(with: NSSize(width: width, height: CGFloat.greatestFiniteMagnitude),
+                                     options: [.usesLineFragmentOrigin, .usesFontLeading]).height)
+    }
+
+    /// Size of the drawn bubble (without the shadow margin).
+    func fittingSize(maxWidth: CGFloat, maxHeight: CGFloat) -> NSSize {
+        let limit = maxWidth - 2 * Self.padH - Self.dotSpace
+        let single = ceil(attributed.boundingRect(with: NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
+                                                  options: [.usesLineFragmentOrigin, .usesFontLeading]).width)
+        var w = min(single, limit)
+        // Balance wrapped lines: shrink the width while the line count stays the same.
+        if single > limit {
+            let h = textHeight(width: limit)
+            var lo = limit * 0.55, hi = limit
+            for _ in 0..<8 {
+                let mid = (lo + hi) / 2
+                if textHeight(width: mid) > h { lo = mid } else { hi = mid }
+            }
+            w = hi
+        }
+        w = ceil(w) + 1
+        let h = min(textHeight(width: w), maxHeight - 2 * Self.padV)
+        return NSSize(width: w + 2 * Self.padH + Self.dotSpace, height: max(h + 2 * Self.padV, 48))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        var r = bounds.insetBy(dx: Companion.margin, dy: Companion.margin)
+        guard r.width > Self.dotSpace, r.height > 0 else { return }
+        // The dot, vertically centred to the right of the capsule.
+        let d: CGFloat = 20
+        NSColor.black.setFill()
+        NSBezierPath(ovalIn: NSRect(x: r.maxX - d, y: r.midY - d / 2, width: d, height: d)).fill()
+        r.size.width -= Self.dotSpace
+        let radius = min(24, r.height / 2)
+        let shape = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor(white: 0, alpha: 0.25); shadow.shadowBlurRadius = 10
+        shadow.shadowOffset = NSSize(width: 0, height: -3)
+        shadow.set()
+        NSColor.black.setFill(); shape.fill()
+        NSGraphicsContext.restoreGraphicsState()
+
+        let textRect = r.insetBy(dx: Self.padH, dy: Self.padV)
+        let h = textHeight(width: textRect.width)
+        if h <= textRect.height + 1 {
+            // Fits: centre it, with slack so the last line is never dropped by rounding.
+            let y = textRect.midY - h / 2
+            attributed.draw(with: NSRect(x: textRect.minX, y: y - 4, width: textRect.width, height: h + 4),
+                            options: [.usesLineFragmentOrigin, .usesFontLeading])
+        } else {
+            attributed.draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine])
+        }
+    }
+}
+
+/// Hides the system arrow while the agent drives, so only the blossom's pointer shows
+/// (Skydive does the same). Needs the "SetsCursorInBackground" connection property.
+enum SystemCursor {
+    @_silgen_name("_CGSDefaultConnection") private static func defaultConnection() -> Int32
+    @_silgen_name("CGSSetConnectionProperty")
+    private static func setProperty(_ cid: Int32, _ target: Int32, _ key: CFString, _ value: CFTypeRef) -> Int32
+    private static var enabled = false
+    private static var isHidden = false
+    static var hidden: Bool {
+        get { isHidden }
+        set {
+            guard newValue != isHidden else { return }
+            if !enabled {
+                let cid = defaultConnection()
+                _ = setProperty(cid, cid, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
+                enabled = true
+            }
+            isHidden = newValue
+            if newValue { CGDisplayHideCursor(CGMainDisplayID()) } else { CGDisplayShowCursor(CGMainDisplayID()) }
+        }
+    }
+}
