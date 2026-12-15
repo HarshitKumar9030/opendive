@@ -1,6 +1,6 @@
 import AppKit
 
-/// The Skydive-style loop on Gemini Live:
+/// The agent loop on Gemini Live:
 /// screenshot → model calls computer(commands) → lines run in order → new screenshot
 /// and per-line results go back as the tool response → … → `done`.
 @MainActor public final class Agent {
@@ -21,6 +21,12 @@ import AppKit
     public private(set) var log: TaskLog?
 
     private var task: Task<Void, Never>?
+    /// Bumped by every start/stop. A task only touches shared state (UI phase, live, monitoring,
+    /// held input) while it is still the current generation, so a cancelled task finishing late
+    /// can never clear or overwrite the task that replaced it.
+    private var generation = 0
+    private func isCurrent(_ gen: Int) -> Bool { gen == generation }
+    private func emit(_ gen: Int, _ phase: Phase) { if isCurrent(gen) { onPhase?(phase) } }
     private var monitor: Any?
     private var lastEsc: TimeInterval = 0
     private var lastEvent = Date()
@@ -66,7 +72,7 @@ import AppKit
     private var waitingForModel = false
     private let startedAt = ProcessInfo.processInfo.systemUptime
 
-    /// Sends the user's follow-up into the running task (Skydive "steering").
+    /// Sends the user's follow-up into the running task ("steering").
     /// Interrupts the current batch; the message rides with the next screenshot.
     public func steer(_ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -132,8 +138,8 @@ import AppKit
     }
 
     /// Waits for the screen to stop changing (two samples ~90 ms apart look the same near the
-    /// last action), at most `settings.settle`. Skydive samples a fixed delay after commands; an
-    /// adaptive wait is faster for instant UI (2048) and still safe for page loads.
+    /// last action), at most `settings.settle`. A fixed delay after commands is
+    /// simpler, but an adaptive wait is faster for instant UI (2048) and still safe for page loads.
     private func settled(after touched: Bool, around focus: (x: Double, y: Double)?, capture: () async -> Frame?) async -> Frame? {
         try? await Task.sleep(nanoseconds: touched ? 120_000_000 : 40_000_000)
         guard touched else { return await capture() }
@@ -186,15 +192,17 @@ import AppKit
         guard !text.isEmpty else { return }
         stop(nil)
         executor.reset()
-        task = Task { [weak self] in await self?.run(text) }
+        let gen = generation
+        task = Task { [weak self] in await self?.run(text, gen: gen) }
     }
 
-    /// Skydive's main mode: an open voice conversation. The user talks, the model answers by
+    /// Voice mode: an open conversation. The user talks, the model answers by
     /// voice and acts with the computer tool; after a task it keeps listening until stopped.
     public func startVoice() {
         stop(nil)
         executor.reset()
-        task = Task { [weak self] in await self?.run(nil) }
+        let gen = generation
+        task = Task { [weak self] in await self?.run(nil, gen: gen) }
     }
     public private(set) var voiceActive = false
     private var lastDirectKey = Date.distantPast
@@ -206,10 +214,12 @@ import AppKit
     /// Runs command lines directly, without a model (testing and scripting).
     public func exec(_ lines: String) {
         stop(nil)
+        generation += 1
+        let gen = generation
         task = Task { [weak self] in
             guard let self else { return }
             running = true
-            defer { running = false }
+            defer { if isCurrent(gen) { running = false } }
             let log = TaskLog(task: "exec: " + lines); self.log = log; executor.log = log
             await returnFocus()
             do {
@@ -219,39 +229,43 @@ import AppKit
                 log.event("result", ["output": batch.report])
                 try? await Task.sleep(nanoseconds: 600_000_000)
                 if let after = try? await ScreenCapture.capture(display: frame.displayID) { log.frame(1, after.jpeg) }
-                onPhase?(batch.failed ? .failed(batch.report) : .finished(batch.report))
-            } catch { log.event("fail", ["message": error.localizedDescription]); onPhase?(.failed(error.localizedDescription)) }
+                emit(gen, batch.failed ? .failed(batch.report) : .finished(batch.report))
+            } catch { log.event("fail", ["message": error.localizedDescription]); emit(gen, .failed(error.localizedDescription)) }
         }
     }
 
     public func stop(_ reason: String?) {
+        generation += 1
         guard task != nil else { return }
         log?.event("stop", ["reason": reason ?? "restart"])
         task?.cancel(); task = nil
         endMonitoring()
         executor.input.releaseAll()
         running = false; live = nil; steering.removeAll(); waitingForModel = false
-        if let reason { onPhase?(.failed(reason)) }   // Skydive shows the reason verbatim
+        if let reason { onPhase?(.failed(reason)) }   // shown to the user verbatim
     }
 
     // MARK: loop
 
-    private func run(_ text: String?) async {
+    private func run(_ text: String?, gen: Int) async {
         running = true
         let voiceMode = text == nil
         let log = TaskLog(task: text ?? "(voice)"); self.log = log; executor.log = log
-        defer { running = false; endMonitoring(); log.event("exit", ["cancelled": Task.isCancelled]) }
+        defer {
+            log.event("exit", ["cancelled": Task.isCancelled])
+            if isCurrent(gen) { running = false; endMonitoring() }
+        }
 
         guard AXIsProcessTrusted() else {
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-            return fail("Accessibility is off for OpenDive. Turn it on in System Settings › Privacy & Security › Accessibility.")
+            return fail(gen, "Accessibility is off for OpenDive. Turn it on in System Settings › Privacy & Security › Accessibility.")
         }
         guard CGPreflightScreenCaptureAccess() else {
             _ = CGRequestScreenCaptureAccess()
-            return fail(ScreenError.permission.localizedDescription)
+            return fail(gen, ScreenError.permission.localizedDescription)
         }
         guard let key = Credentials.geminiKey() else {
-            return fail("No Gemini API key. Set GEMINI_API_KEY, or put it in a .env next to OpenDive.app.")
+            return fail(gen, "No Gemini API key. Set GEMINI_API_KEY, or put it in a .env next to OpenDive.app.")
         }
         await returnFocus()
         beginMonitoring()
@@ -260,8 +274,12 @@ import AppKit
         self.live = live
         let voice = VoiceIO()
         let direct = DirectVoice()
-        defer { live.close(); voice.stop(); direct.stop(); voiceActive = false; self.live = nil; waitingForModel = false; executor.input.releaseAll() }
-        onPhase?(.connecting)
+        defer {
+            // Our own connection and audio always go; shared state only if nothing replaced us.
+            live.close(); voice.stop(); direct.stop()
+            if isCurrent(gen) { voiceActive = false; self.live = nil; waitingForModel = false; executor.input.releaseAll() }
+        }
+        emit(gen, .connecting)
         log.event("live", ["model": settings.model])
         live.connect()
         lastEvent = Date()
@@ -284,7 +302,7 @@ import AppKit
         var heardThisTurn = false
         var heardBuffer = "", directDone = 0, directOnly = false
 
-        // Like Skydive's large view, the screenshot follows the display under the pointer.
+        // The screenshot follows the display under the pointer.
         var displayNote = ""
         func capture() async -> Frame? {
             let under = ScreenCapture.displayUnderPointer()
@@ -293,7 +311,7 @@ import AppKit
                 display = under
             }
             do { let f = try await ScreenCapture.capture(display: display); log.frame(step, f.jpeg); return f }
-            catch { fail(error.localizedDescription); return nil }
+            catch { fail(gen, error.localizedDescription); return nil }
         }
 
         for await event in live.events {
@@ -309,7 +327,7 @@ import AppKit
                     live.sendFrame(f.jpeg, text: context, turnComplete: true)
                     waitingForModel = true
                     log.event("request", ["context": context])
-                    onPhase?(.thinking)
+                    emit(gen, .thinking)
                 } else {
                     // Voice: show the screen, then listen. The user's speech completes the turn.
                     let context = "Voice session. The user talks to you through the microphone. This is the current screen.\n" + describe(f)
@@ -320,15 +338,14 @@ import AppKit
                         let meter = AudioMeter()
                         voice.onMicrophone = { [weak live] pcm in live?.sendAudio(pcm); meter.add(pcm) }
                         voice.onLevel = { [weak self] level in DispatchQueue.main.async { self?.onLevel?(level) } }
-                        let gate = AudioMeter()
-                        voice.onBuffer = { [weak direct] b in direct?.append(b); gate.add(Data()) }
+                        voice.onBuffer = { [weak direct] b in direct?.append(b) }
                         direct.onKey = { [weak self] key in
                             guard let self else { return }
                             Task { @MainActor in
                                 self.lastDirectKey = Date()
                                 try? await self.executor.input.press([key])
                                 self.log?.event("direct", ["key": key, "source": "local", "wall": Date().timeIntervalSince1970])
-                                self.onPhase?(.acting("press \(key)"))
+                                self.emit(gen, .acting("press \(key)"))
                             }
                         }
                         direct.onDebug = { m in log.event("asr", ["text": m, "wall": Date().timeIntervalSince1970]) }
@@ -345,8 +362,8 @@ import AppKit
                                 log.event("mic", ["chunks": chunks, "peak": peak])
                             }
                         }
-                    } catch { return fail("\(error)") }
-                    onPhase?(.listening)
+                    } catch { return fail(gen, "\(error)") }
+                    emit(gen, .listening)
                 }
 
             case .audio(let pcm):
@@ -362,7 +379,7 @@ import AppKit
                 log.event("heard", ["text": t, "wall": Date().timeIntervalSince1970])
                 onHeard?(t)
                 // Direct voice control: "left, left, up" presses arrow keys the instant the words are
-                // transcribed, without a model round trip (Skydive's demo-speed steering).
+                // transcribed, without a model round trip (demo-speed steering).
                 if voiceMode {
                     heardBuffer += t
                     if let keys = Self.directionKeys(heardBuffer) {
@@ -372,7 +389,7 @@ import AppKit
                         for key in fresh {
                             try? await executor.input.press([key])
                             log.event("direct", ["key": key, "wall": Date().timeIntervalSince1970])
-                            onPhase?(.acting("press \(key)"))
+                            emit(gen, .acting("press \(key)"))
                         }
                         directDone = keys.count
                         heardThisTurn = true
@@ -392,7 +409,7 @@ import AppKit
             case .speech(let t):
                 if voiceMode, directOnly || Date().timeIntervalSince(lastDirectKey) < 2.5 { continue }
                 speech += t
-                onPhase?(.said(speech))
+                emit(gen, .said(speech))
 
             case .toolCall(let id, let commands):
                 if voiceMode, directOnly || directDone > 0,
@@ -409,7 +426,7 @@ import AppKit
                 step += 1
                 log.event("reply", ["step": step, "commands": commands, "speech": speech])
                 speech = ""
-                guard step <= settings.maxSteps else { return fail("Stopped after \(settings.maxSteps) steps.") }
+                guard step <= settings.maxSteps else { return fail(gen, "Stopped after \(settings.maxSteps) steps.") }
                 guard let current = frame else { return }
                 executor.userInterrupted = false
                 var batch = await executor.run(commands.components(separatedBy: .newlines), on: current, step: step)
@@ -421,7 +438,7 @@ import AppKit
                     // Live misreads small text; make it re-read the result from a fresh frame once.
                     confirming = true
                     log.event("confirm", ["claim": finished])
-                    onPhase?(.thinking)
+                    emit(gen, .thinking)
                     guard let check = await capture() else { return }
                     frame = check
                     waitingForModel = true
@@ -433,15 +450,15 @@ import AppKit
                 if let finished = batch.finished {
                     log.event("done", ["summary": finished])
                     if voiceMode {
-                        // Tell the user by voice, then keep listening (Skydive keeps the session).
+                        // Tell the user by voice, then keep listening (the session stays open).
                         live.respond(id: id, output: "Task finished: \(finished). Tell the user the result in one short sentence, then wait for their next request.", frame: nil)
                         confirming = false; step = 0
-                        onPhase?(.said(finished))
-                        onPhase?(.listening)
+                        emit(gen, .said(finished))
+                        emit(gen, .listening)
                         continue
                     }
                     live.respond(id: id, output: "Task finished.", frame: nil)
-                    onPhase?(.finished(finished))
+                    emit(gen, .finished(finished))
                     return
                 }
                 let settleStart = Date()
@@ -468,7 +485,7 @@ import AppKit
                 lastFrameSent = Date()
                 waitingForModel = true
                 log.event("result", ["step": step, "output": output])
-                onPhase?(.thinking)
+                emit(gen, .thinking)
 
             case .turnComplete:
                 defer {
@@ -484,7 +501,7 @@ import AppKit
                         waitingForModel = true
                         live.sendText("You spoke commands instead of calling the tool, so nothing happened. Call computer with commands:\n" + cmds.joined(separator: "\n"))
                     } else {
-                        onPhase?(.listening)
+                        emit(gen, .listening)
                     }
                     speech = ""
                     continue
@@ -494,11 +511,11 @@ import AppKit
                 let spokenCommands = Self.spokenCommands(speech)
                 if nudges >= 1, spokenCommands == nil, !speech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     log.event("done", ["summary": speech])
-                    onPhase?(.finished(speech))
+                    emit(gen, .finished(speech))
                     return
                 }
                 nudges += 1
-                guard nudges <= 3 else { return fail("Gemini Live kept answering without calling the computer tool.") }
+                guard nudges <= 3 else { return fail(gen, "Gemini Live kept answering without calling the computer tool.") }
                 waitingForModel = true
                 speech = ""
                 if let spokenCommands {
@@ -512,12 +529,12 @@ import AppKit
 
             case .closed(let reason):
                 log.event("closed", ["reason": reason])
-                // Skydive's wording; the raw reason stays in the log.
+                // Short user-facing wording; the raw reason stays in the log.
                 let lower = reason.lowercased()
                 if ["429", "503", "overload", "unavailable", "quota", "resource_exhausted"].contains(where: lower.contains) {
-                    return fail("Model is busy")
+                    return fail(gen, "Model is busy")
                 }
-                return fail(connected ? "Connection lost" : "Couldn’t connect to OpenDive")
+                return fail(gen, connected ? "Connection lost" : "Couldn’t connect to OpenDive")
             }
         }
     }
@@ -534,7 +551,7 @@ import AppKit
         return parts
     }
 
-    /// Skydive-style context header that accompanies every screenshot.
+    /// Context header that accompanies every screenshot.
     func describe(_ f: Frame) -> String {
         let now = Date()
         let date = now.formatted(.dateTime.year().month().day().weekday(.wide))
@@ -561,9 +578,9 @@ import AppKit
         return lines.joined(separator: "\n")
     }
 
-    private func fail(_ message: String) {
+    private func fail(_ gen: Int, _ message: String) {
         log?.event("fail", ["message": message])
-        onPhase?(.failed(message))
+        emit(gen, .failed(message))
     }
 
     // MARK: takeover — real clicks/keys interrupt the batch; Esc twice stops the task.
@@ -579,7 +596,7 @@ import AppKit
                 guard let self, self.running else { return }
                 switch type {
                 case .mouseMoved:
-                    // Moving the mouse only delays clicks (Skydive quiet period); it does not interrupt.
+                    // Moving the mouse only delays clicks (quiet period); it does not interrupt.
                     self.executor.noteUser(.pointer); return
                 case .keyDown, .flagsChanged: self.executor.noteUser(.key)
                 case .leftMouseDragged: self.executor.noteUser(.button); return

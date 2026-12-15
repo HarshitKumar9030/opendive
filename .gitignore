@@ -1,5 +1,9 @@
 .build/
+.swiftpm/
 build/
 *.app
 .env
+.env.*
+!.env.example
 .DS_Store
+*.log

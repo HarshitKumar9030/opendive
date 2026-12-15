@@ -1,7 +1,7 @@
 import AppKit
 import QuartzCore
 
-/// Skydive-style on-screen companion:
+/// On-screen companion:
 ///   • a soft blue glass tile (the OpenDive logo's stacked diamond) carrying the OpenDive arrow.
 ///     It rides just below-right of the agent's cursor, so the real cursor hotspot and the
 ///     target stay visible, and its arrow points back at the hotspot.
@@ -14,13 +14,13 @@ import QuartzCore
     enum State: Equatable { case working(String), thinking(String), done, stopped, failed }
 
     var onStop: (() -> Void)?
-    /// × on the companion: Skydive's "Stop and hide composer".
+    /// × on the companion: "Stop and hide composer".
     var onClose: (() -> Void)?
 
     private let buddy = OverlayPanel()
     private let pill = OverlayPanel()
     private let bubble = OverlayPanel()
-    /// Skydive's × on the companion: stop the task and hide.
+    /// × on the companion: stop the task and hide.
     private let closer = OverlayPanel()
     private let buddyView = BuddyView()
     private let pillView = PillView()
@@ -33,7 +33,7 @@ import QuartzCore
     private var speechTimer: DispatchWorkItem?
     private var sayText: String?
 
-    /// Skydive's stop reasons, shown verbatim.
+    /// Stop reasons, shown verbatim.
     static let stopReasons: Set<String> = ["Escape pressed twice", "Stop shortcut pressed", "Stopped from the Dock",
                                            "Stopped from composer", "Stopped from the menu", "Blocked or interrupted by user input."]
 
@@ -42,7 +42,7 @@ import QuartzCore
 
     init() {
         buddy.contentView = buddyView
-        // Drag the blossom (and its pill/caption) out of the way.
+        // Drag the companion (and its pill/caption) out of the way.
         buddyView.onDrag = { [weak self] dx, dy in
             guard let self, let t = self.tip else { return }
             self.tip = CGPoint(x: t.x + dx, y: t.y + dy)
@@ -169,7 +169,7 @@ import QuartzCore
             switch new { case .working, .thinking: return true; default: return false }
         }()
         pill.ignoresMouseEvents = !pillView.showsStop
-        // The blossom sits on the agent's click point: draggable only while listening or finished,
+        // The companion sits on the agent's click point: draggable only while listening or finished,
         // never while the agent may click through it.
         buddy.ignoresMouseEvents = {
             switch new { case .working(let t): return t != "Listening"; case .thinking: return true; default: return false }
@@ -217,9 +217,9 @@ import QuartzCore
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
-    /// Skydive layout: the blossom sits on the cursor (pointer tip on the hotspot), the status
+    /// Layout: the tiles sit on the cursor (pointer tip on the hotspot), the status
     /// pill is centred right under it, and the black caption (with its dot) is centred below
-    /// the pill. Near the bottom of the screen the pill and caption go above the blossom.
+    /// the pill. Near the bottom of the screen the pill and caption go above the tiles.
     private func layout() {
         guard let tip else { return }
         let screen = NSScreen.screens.first { NSPointInRect(tip, $0.frame) } ?? NSScreen.main
@@ -250,7 +250,7 @@ import QuartzCore
         pill.setFrame(pf.insetBy(dx: -m, dy: -m), display: false)
 
         guard capSize != .zero else { return }
-        // Skydive centres the capsule together with its dot under the blossom.
+        // The capsule and its dot are centred together under the tiles.
         var cf = NSRect(x: min(max(c.x - capSize.width / 2, v.minX), v.maxX - capSize.width),
                         y: below ? pf.minY - gap - capSize.height : pf.maxY + gap,
                         width: capSize.width, height: capSize.height)
@@ -314,8 +314,6 @@ final class BuddyView: NSView {
     private let pointerMask = CAShapeLayer()
     private let pointerShadow = CAShapeLayer()
 
-    /// Kept for the layout code; the pointer always points up-left.
-    var pointAngle: CGFloat = 0
     var onDrag: ((CGFloat, CGFloat) -> Void)?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -530,7 +528,7 @@ final class PillView: NSView {
     private var title: String {
         switch state {
         case .working(let t), .thinking(let t): return t
-        // Skydive's pill copy.
+        // Pill copy.
         case .done: return "Completed"
         case .stopped: return "Stopped"
         case .failed: return "Couldn’t finish"
@@ -555,7 +553,7 @@ final class PillView: NSView {
 
     override var intrinsicContentSize: NSSize {
         let w = (title as NSString).size(withAttributes: [.font: Self.font]).width
-        // Skydive: [14][icon 14 + 6 when finished][text][8 | stop 20][4] or [14] at the end.
+        // Layout: [14][icon 14 + 6 when finished][text][8 | stop 20][4] or [14] at the end.
         return NSSize(width: ceil(14 + (showsIcon ? 20 : 0) + w + (showsStop ? 8 + 20 + 4 : 14)), height: Self.height)
     }
 
@@ -651,7 +649,7 @@ final class CaptionView: NSView {
 
     private static let padH: CGFloat = 22, padV: CGFloat = 10
     private static let font = NSFont.systemFont(ofSize: 22, weight: .medium)
-    /// Room on the right for Skydive's black dot (12 pt gap + 20 pt dot).
+    /// Room on the right for the black dot (12 pt gap + 20 pt dot).
     static let dotSpace: CGFloat = 32
 
     private var attributed: NSAttributedString {
@@ -721,8 +719,8 @@ final class CaptionView: NSView {
     }
 }
 
-/// Hides the system arrow while the agent drives, so only the blossom's pointer shows
-/// (Skydive does the same). Needs the "SetsCursorInBackground" connection property.
+/// Hides the system arrow while the agent drives, so only the companion's pointer shows
+///. Needs the "SetsCursorInBackground" connection property.
 enum SystemCursor {
     @_silgen_name("_CGSDefaultConnection") private static func defaultConnection() -> Int32
     @_silgen_name("CGSSetConnectionProperty")

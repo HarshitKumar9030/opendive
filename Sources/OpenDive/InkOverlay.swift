@@ -7,7 +7,7 @@ import DiveKit
     return CGPoint(x: p.x, y: h - p.y)
 }
 
-/// Skydive-style ink: drawings for the user only. One click-through panel per screen.
+/// Ink: drawings for the user only. One click-through panel per screen.
 /// OpenDive's screenshots exclude its own windows, so the model never sees them.
 @MainActor final class InkOverlay {
     private struct Item { let shape: InkEvent.Shape; let color: NSColor; let id: String? }

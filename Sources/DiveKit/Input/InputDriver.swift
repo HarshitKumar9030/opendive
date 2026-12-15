@@ -8,7 +8,7 @@ public struct InputError: Error, CustomStringConvertible, Sendable {
     public var description: String { message }
 }
 
-/// Posts synthetic HID events and tracks what is held (Skydive's hold/release model).
+/// Posts synthetic HID events and tracks what is held (hold/release model).
 ///
 /// Main-actor isolated on purpose: the Text Input Sources (TIS) API hangs when it is
 /// called from a background executor, and typing needs it to bypass input methods.
@@ -61,7 +61,7 @@ public struct InputError: Error, CustomStringConvertible, Sendable {
 
     // MARK: pointer
 
-    /// Skydive-style duration: T = (600 / rate) · ln(1 + d/150) / ln 5, capped at 1.2 s.
+    /// Motion duration: T = (600 / rate) · ln(1 + d/150) / ln 5, capped at 1.2 s.
     nonisolated public static func motionDuration(distance: Double, rate: Double = 2400) -> Double {
         guard distance > 1 else { return 0 }
         return min(1.2, (600 / rate) * log(1 + distance / 150) / log(5))
@@ -87,6 +87,8 @@ public struct InputError: Error, CustomStringConvertible, Sendable {
         let normal = distance > 0 ? CGPoint(x: -(target.y - start.y) / distance, y: (target.x - start.x) / distance) : .zero
         let bow = held == nil ? min(40, distance * 0.08) : 0
         for i in 1...steps {
+            // Stop means stop: no more pointer events once the task is cancelled.
+            if Task.isCancelled { return }
             let t = Double(i) / Double(steps)
             let e = t * t * t * (10 - 15 * t + 6 * t * t)
             let arc = sin(.pi * e) * bow
@@ -98,12 +100,13 @@ public struct InputError: Error, CustomStringConvertible, Sendable {
         }
     }
 
-    /// Clicks at the current pointer position (Skydive `click`).
+    /// Clicks at the current pointer position.
     public func click(button: Command.Button = .left, count: Int = 1) async throws {
         if heldButtons.contains(button) { throw InputError("The \(button.rawValue) button is already held. Use release before clicking it.") }
         let p = pointer
         let ev = Self.events(for: button)
         for i in 1...max(1, count) {
+            try Task.checkCancellation()   // never between down and up
             mouse(ev.down, p, ev.cg, clicks: Int64(i))
             try? await Task.sleep(nanoseconds: 30_000_000)
             mouse(ev.up, p, ev.cg, clicks: Int64(i))
@@ -113,12 +116,13 @@ public struct InputError: Error, CustomStringConvertible, Sendable {
 
     public func click(_ p: CGPoint, button: Command.Button = .left, count: Int = 1) async throws {
         await move(to: p)
-        try? await Task.sleep(nanoseconds: 70_000_000) // let hover state settle before pressing
+        try await Task.sleep(nanoseconds: 70_000_000) // let hover state settle before pressing
         try await click(button: button, count: count)
     }
 
     public func drag(from a: CGPoint, to b: CGPoint) async throws {
         await move(to: a)
+        try Task.checkCancellation()
         try hold("left")
         try? await Task.sleep(nanoseconds: 90_000_000)
         await move(to: b, speed: .deliberate)
@@ -132,6 +136,7 @@ public struct InputError: Error, CustomStringConvertible, Sendable {
         case .up: (3, 0); case .down: (-3, 0); case .left: (0, 3); case .right: (0, -3)
         }
         for _ in 0..<notches {
+            if Task.isCancelled { return }
             let e = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)
             e?.location = p
             post(e)
@@ -143,6 +148,7 @@ public struct InputError: Error, CustomStringConvertible, Sendable {
     public func scroll(pixelsDown dy: Double, right dx: Double) async {
         let steps = max(1, Int(max(abs(dy), abs(dx)) / 60))
         for _ in 0..<steps {
+            if Task.isCancelled { return }
             let e = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
                             wheel1: Int32(-dy / Double(steps)), wheel2: Int32(-dx / Double(steps)), wheel3: 0)
             e?.location = pointer
@@ -199,6 +205,7 @@ public struct InputError: Error, CustomStringConvertible, Sendable {
         }
         let all = mods.reduce(CGEventFlags()) { $0.union($1.flag) }
         for i in 0..<count {
+            try Task.checkCancellation()   // never between key down and key up
             var down = CGEventFlags()
             for m in mods {
                 down.insert(m.flag)
@@ -224,6 +231,8 @@ public struct InputError: Error, CustomStringConvertible, Sendable {
         if !heldModifiers.isEmpty || !heldKeys.isEmpty { throw InputError("Keys are held (\(heldDescription)). Use release before typing text.") }
         let previous = InputSource.selectASCII()
         if previous != nil { try? await Task.sleep(nanoseconds: 80_000_000) }
+        // On stop, put the user's input source back right away.
+        defer { if Task.isCancelled, let previous { InputSource.restore(previous) } }
         for (index, line) in text.components(separatedBy: "\n").enumerated() {
             if index > 0 { try await press(["return"]) }
             var chunk: [UniChar] = []
@@ -237,12 +246,13 @@ public struct InputError: Error, CustomStringConvertible, Sendable {
                 chunk.removeAll()
             }
             for unit in line.utf16 {
+                if Task.isCancelled { throw CancellationError() }
                 chunk.append(unit)
                 if chunk.count >= 16 { flush(); try? await Task.sleep(nanoseconds: 10_000_000) }
             }
             flush()
         }
-        if let previous {
+        if let previous, !Task.isCancelled {
             // Restore only after the queued key events have been delivered.
             try? await Task.sleep(nanoseconds: 150_000_000)
             InputSource.restore(previous)

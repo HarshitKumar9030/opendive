@@ -1,6 +1,6 @@
 import AppKit
 
-/// Skydive-style composer: a glass capsule ("Control computer") that flies out of the Dock,
+/// Composer: a glass capsule ("Control computer") that flies out of the Dock,
 /// with a dismiss × on its corner and a microphone (macOS Dictation). On submit it flies to
 /// the pointer, where the companion takes over. ↑/↓ walk the launcher history.
 @MainActor final class Composer: NSObject, NSTextFieldDelegate {
@@ -11,7 +11,7 @@ import AppKit
     var onSubmit: ((String) -> Void)?
     /// Mic button: start or end a voice conversation.
     var onVoice: (() -> Void)?
-    /// A voice session is open: Skydive's placeholder becomes "Talk or type" and the mic fills.
+    /// A voice session is open: the placeholder becomes "Talk or type" and the mic fills.
     var voice = false {
         didSet {
             guard voice != oldValue else { return }
@@ -43,6 +43,13 @@ import AppKit
     }
 
     func toggle() { isVisible ? dismiss() : show() }
+
+    /// Opens the composer with `text` filled in; the user still presses Return to run it.
+    func show(prefilled text: String) {
+        show()
+        field.stringValue = text
+        field.currentEditor()?.selectedRange = NSRange(location: (text as NSString).length, length: 0)
+    }
 
     func show() {
         hiding = false
@@ -107,7 +114,7 @@ import AppKit
     }
     private func dockY() -> CGFloat { screen().frame.minY + 10 }
 
-    /// Bottom center, just above the Dock, like Skydive.
+    /// Bottom center, just above the Dock.
     private func restingFrame() -> NSRect {
         let v = screen().visibleFrame
         let w = Self.capsule.width + Self.inset * 2, h = Self.capsule.height + Self.inset * 2
@@ -260,7 +267,7 @@ import AppKit
     }
 }
 
-/// Small white glass circle with an SF Symbol (the Skydive × buttons).
+/// Small white glass circle with an SF Symbol (the × buttons).
 final class CircleButton: NSView {
     private let action: () -> Void
     private let image: NSImageView
@@ -303,7 +310,7 @@ final class PassThroughView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-/// Background that drags its window (Skydive's composer can be moved anywhere).
+/// Background that drags its window (the composer can be moved anywhere).
 final class DragView: NSView {
     override var mouseDownCanMoveWindow: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

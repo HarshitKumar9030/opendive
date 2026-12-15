@@ -11,9 +11,16 @@ BUNDLE_ID="${OPENDIVE_BUNDLE_ID:-io.opendive.agent}"
 IDENTITY="${OPENDIVE_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ {print $2; exit}')}"
 IDENTITY="${IDENTITY:--}"   # fall back to ad-hoc (grants will not survive rebuilds)
 
-swift build -c release --product OpenDive 2>&1 | grep -E 'error|warning: unre' || true
+# Fail loudly: never package a stale binary left over from an earlier successful build.
+if ! LOG=$(swift build -c release --product OpenDive 2>&1); then
+  echo "$LOG" | grep -E 'error' >&2 || echo "$LOG" >&2
+  echo "build failed" >&2; exit 1
+fi
+echo "$LOG" | grep -E 'warning: unre' || true
 BIN=$(swift build -c release --product OpenDive --show-bin-path)/OpenDive
-[ -x "$BIN" ] || { echo "build failed" >&2; exit 1; }
+[ -x "$BIN" ] || { echo "build failed: no binary" >&2; exit 1; }
+GIT_REV=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+git diff --quiet HEAD 2>/dev/null || GIT_REV="$GIT_REV-dirty"
 
 APP=build/OpenDive.app; C=$APP/Contents
 [ "${1:-}" = "--run" ] && { pkill -x OpenDive 2>/dev/null || true; sleep 0.5; }
@@ -38,7 +45,7 @@ cat > "$C/Info.plist" <<PLIST
   <key>CFBundleName</key><string>OpenDive</string>
   <key>CFBundleIconFile</key><string>OpenDive.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0 ($GIT_REV)</string>
   <key>CFBundleVersion</key><string>$(date +%Y%m%d%H%M)</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>

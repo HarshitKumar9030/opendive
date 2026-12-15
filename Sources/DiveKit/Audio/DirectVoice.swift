@@ -17,6 +17,8 @@ public final class DirectVoice: @unchecked Sendable {
     private let lock = NSLock()
     /// Keys pressed from the current utterance's live guess.
     private var liveCount = 0
+    /// The current utterance contained a non-direction word.
+    private var spoiled = false
     /// Audio times of aligned words already handled.
     private var alignedSeen: [TimeInterval] = []
     private var started = Date()
@@ -59,7 +61,7 @@ public final class DirectVoice: @unchecked Sendable {
         if recognizer.supportsOnDeviceRecognition { r.requiresOnDeviceRecognition = true }
         r.contextualStrings = ["left", "right", "up", "down"]
         if #available(macOS 13, *) { r.addsPunctuation = false }
-        lock.lock(); request = r; liveCount = 0; alignedSeen = []; started = Date(); lock.unlock()
+        lock.lock(); request = r; liveCount = 0; spoiled = false; alignedSeen = []; started = Date(); lock.unlock()
         let t = recognizer.recognitionTask(with: r) { [weak self] result, error in
             guard let self else { return }
             if let result {
@@ -82,38 +84,52 @@ public final class DirectVoice: @unchecked Sendable {
         if active { begin() }
     }
 
-    private static let keys: [String: String] = [
-        "left": "left", "right": "right", "up": "up", "down": "down",
-        "write": "right", "rite": "right", "lift": "left", "dawn": "down",
-    ]
+    private static let keys: [String: String] = ["left": "left", "right": "right", "up": "up", "down": "down"]
+    /// Words allowed between directions ("left and up", "go left").
+    private static let fillers: Set<String> = ["go", "and", "then", "again", "now", "move"]
+
+    /// The arrow keys in an utterance made only of direction words (empty if only fillers so far),
+    /// or nil if it contains any other word ("turn right" never presses keys).
+    static func directions(in words: [String]) -> [String]? {
+        var out: [String] = []
+        for raw in words {
+            let w = raw.lowercased().filter(\.isLetter)
+            if w.isEmpty || fillers.contains(w) { continue }
+            guard let k = keys[w] else { return nil }
+            out.append(k)
+        }
+        return out   // empty while only fillers ("go") have been heard so far
+    }
 
     /// Presses each direction word once, as early as possible. Measured on macOS: each utterance
     /// first arrives as an unaligned guess (timestamps 0) ~0.3–0.6 s after the word, then ~2 s later
     /// again with real timestamps. Press on the guess; the aligned copy only adds words the guess missed.
     private func handle(_ segments: [(String, TimeInterval, TimeInterval)]) {
-        func key(_ w: String) -> String? { Self.keys[w.lowercased().filter(\.isLetter)] }
-        // Only the trailing run of direction words (any other word ends a run).
-        var i = segments.count
-        while i > 0, key(segments[i - 1].0) != nil { i -= 1 }
-        let run = segments[i...]
-        let keys = run.compactMap { key($0.0) }
+        // The whole utterance must be direction words; anything else belongs to the model.
+        let keys = Self.directions(in: segments.map(\.0))
         let aligned = segments.contains { $0.1 > 0 }
         var fresh: [String] = []
         lock.lock()
         if !aligned {
-            if keys.count > liveCount { fresh = Array(keys[liveCount...]); liveCount = keys.count }
+            if let keys, !spoiled {
+                if keys.count > liveCount { fresh = Array(keys[liveCount...]); liveCount = keys.count }
+            } else {
+                spoiled = true   // other words in this utterance: press nothing more in it
+            }
         } else {
-            let stamps = run.map(\.1)
+            let stamps = segments.map(\.1)
             if !alignedSeen.contains(where: { s in stamps.contains { abs($0 - s) < 0.05 } }) {
                 alignedSeen.append(contentsOf: stamps)
-                if keys.count > liveCount { fresh = Array(keys[liveCount...]) }
-                liveCount = 0   // the next guess is a new utterance
+                if let keys, !spoiled, keys.count > liveCount { fresh = Array(keys[liveCount...]) }
+                // The confirmed copy ends this utterance, whatever it said.
+                liveCount = 0; spoiled = false
             }
         }
         lock.unlock()
         guard !fresh.isEmpty else { return }
         DispatchQueue.main.async { fresh.forEach { self.onKey?($0) } }
     }
+
 
 
 }

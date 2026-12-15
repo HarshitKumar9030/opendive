@@ -19,23 +19,23 @@ import DiveKit
     func applicationWillTerminate(_ notification: Notification) { SystemCursor.hidden = false }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)   // a Dock app, like Skydive
+        NSApp.setActivationPolicy(.regular)   // a Dock app
         if let model = UserDefaults.standard.string(forKey: "model") { agent.settings.model = model }
         agent.executor.input.onPointer = { [weak self] p in self?.companion.point(at: p) }
-        // Skydive stop reasons, verbatim.
+        // Stop reasons, verbatim.
         companion.onStop = { [weak self] in self?.confirm.finish(false); self?.agent.stop("Stop shortcut pressed") }
         companion.onClose = { [weak self] in self?.confirm.finish(false); self?.agent.stop("Stopped from composer") }
         agent.onPhase = { [weak self] phase in
             guard let self else { return }
             self.composer.running = self.agent.running
             self.composer.voice = self.agent.voiceActive || phase == .listening
-            if phase == .connecting { self.composer.flyToPointer() }   // Skydive: the composer becomes the cursor
+            if phase == .connecting { self.composer.flyToPointer() }   // the composer becomes the cursor
             self.show(phase)
         }
         agent.onInk = { [weak self] event in self?.ink.handle(event) }
         agent.onConfirm = { [weak self] text, point, ms in await self?.confirm.ask(text, at: point, ms: ms) ?? false }
-        // While a task runs, typing in the bar steers it instead of starting over (Skydive steering).
-        // Mic: start (or end) a Skydive-style voice conversation.
+        // While a task runs, typing in the bar steers it instead of starting over.
+        // Mic: start (or end) a voice conversation.
         composer.onVoice = { [weak self] in
             guard let self else { return }
             if self.agent.voiceActive { self.confirm.finish(false); self.agent.stop("Stopped from composer") }
@@ -50,7 +50,7 @@ import DiveKit
         if !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() {
             companion.finish("OpenDive needs Accessibility and Screen Recording. Open the OpenDive menu › Permissions.", error: true)
         }
-        composer.show()   // like Skydive: launching (or clicking the Dock icon) opens the composer
+        composer.show()   // launching (or clicking the Dock icon) opens the composer
     }
 
     private func show(_ phase: Agent.Phase) {
@@ -137,7 +137,7 @@ import DiveKit
 
     // MARK: ⌥⌘Space
 
-    /// ⌥⌘Space toggles the composer; ⌘⇧. stops the task (Skydive's stop shortcut).
+    /// ⌥⌘Space toggles the composer; ⌘⇧. stops the task.
     private func registerHotKey() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
@@ -157,23 +157,38 @@ import DiveKit
                             EventHotKeyID(signature: OSType(0x4F444956), id: 2), GetApplicationEventTarget(), 0, &stopHotKey)
     }
 
-    // MARK: opendive:// URLs (scripting and tests)
-    //   opendive://run?task=…     start a task
+    // MARK: opendive:// URLs
+    //
+    // Any web page or app can open these, so by default they can only show the composer
+    // (with a task filled in, which the user still has to send) or stop a task.
+    // Scripting and tests opt in with: defaults write io.opendive.agent allowURLControl -bool YES
+    //   opendive://run?task=…     start a task (default: prefill the composer instead)
     //   opendive://exec?lines=…   run command lines without a model
     //   opendive://steer?text=…   tell the running task something
+    //   opendive://voice          start a voice session
+    //   opendive://snapshot       debug screenshot including OpenDive's overlays
+    //   opendive://composer       show / hide the composer
     //   opendive://stop
 
     @objc func handleURL(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         guard let raw = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
               let url = URLComponents(string: raw), url.scheme == "opendive" else { return }
         let value = { (name: String) in url.queryItems?.first { $0.name == name }?.value }
+        let scripting = UserDefaults.standard.bool(forKey: "allowURLControl")
+        switch url.host {
+        case "composer": composer.toggle(); return
+        case "stop": confirm.finish(false); agent.stop("Stopped from the menu"); return
+        case "run" where !scripting:
+            if let t = value("task") { composer.show(prefilled: String(t.prefix(500))) }
+            return
+        default:
+            guard scripting else { NSLog("OpenDive: ignored \(url.host ?? "") URL (allowURLControl is off)"); return }
+        }
         switch url.host {
         case "run": if let t = value("task") { agent.start(t) }
         case "exec": if let l = value("lines") { agent.exec(l) }
-        case "composer": composer.toggle()
-        case "voice": agent.startVoice()   // tests: start a voice session   // tests: open / close the composer
+        case "voice": agent.startVoice()
         case "steer": if let t = value("text") { agent.steer(t) }
-        case "stop": confirm.finish(false); agent.stop("Stopped from the menu")
         case "snapshot": // debug: the screen including OpenDive's own overlays
             Task {
                 let f = try? await ScreenCapture.capture(display: ScreenCapture.displayUnderPointer(), includeOwnWindows: true)

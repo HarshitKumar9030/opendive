@@ -29,7 +29,7 @@ public enum InkEvent: Sendable {
     case clear(id: String?)
 }
 
-/// Runs command lines against the desktop. Skydive semantics: lines run in order,
+/// Runs command lines against the desktop. Semantics: lines run in order,
 /// the first failure skips the rest and releases everything held, and user input
 /// interrupts the batch.
 @MainActor public final class Executor {
@@ -47,12 +47,12 @@ public enum InkEvent: Sendable {
     public var userInterrupted = false
     /// Grid point of the last click/drag/scroll — where keyboard input most likely lands.
     public private(set) var focus: (x: Double, y: Double)?
-    /// Recently executed lines, for the "Confirmed commands" context (Skydive).
+    /// Recently executed lines, for the "Confirmed commands" context.
     public private(set) var confirmed: [String] = []
 
     public init(input: InputDriver? = nil) { self.input = input ?? InputDriver() }
 
-    // MARK: quiet periods (Skydive)
+    // MARK: quiet periods
     //  • after you move the mouse: extra time before clicks and drag starts can resume
     //  • after you click, drag, or scroll: extra time before any command can resume
     //  • after key or modifier input: extra time before keyboard commands, clicks, and drag starts

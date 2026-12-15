@@ -73,7 +73,7 @@ final class FrameDiffTests: XCTestCase {
     }
 }
 
-final class SkydiveGrammarTests: XCTestCase {
+final class GrammarTests: XCTestCase {
     private func ok(_ s: String) -> Command? { if case .success(let c)? = CommandParser.parse(s) { return c } else { return nil } }
     private func bad(_ s: String) -> Bool { if case .failure? = CommandParser.parse(s) { return true } else { return false } }
 
@@ -154,5 +154,26 @@ final class DirectionTests: XCTestCase {
         XCTAssertNil(Agent.directionKeys("upper"))
         XCTAssertNil(Agent.directionKeys("现在分数是多少"))
         XCTAssertNil(Agent.directionKeys(""))
+    }
+}
+
+final class DirectVoiceTests: XCTestCase {
+    func testOnlyPureDirectionUtterances() {
+        XCTAssertEqual(DirectVoice.directions(in: ["Left", "left", "up"]), ["left", "left", "up"])
+        XCTAssertEqual(DirectVoice.directions(in: ["go", "right", "and", "down"]), ["right", "down"])
+        XCTAssertNil(DirectVoice.directions(in: ["turn", "right"]))
+        XCTAssertNil(DirectVoice.directions(in: ["write", "it", "down"]))
+        XCTAssertNil(DirectVoice.directions(in: ["write"]))
+        XCTAssertEqual(DirectVoice.directions(in: ["go"]), [])
+    }
+}
+
+final class TaskLogTests: XCTestCase {
+    func testMetricsRedactsContent() {
+        let r = TaskLog.redact(["text": "my secret task", "line": "type hunter2", "ms": 12, "key": "left"])
+        XCTAssertEqual(r["text"] as? String, "(14 chars)")
+        XCTAssertEqual(r["line"] as? String, "type")
+        XCTAssertEqual(r["ms"] as? Int, 12)
+        XCTAssertEqual(r["key"] as? String, "left")
     }
 }

@@ -1,110 +1,188 @@
+<div align="center">
+
+<img src="Resources/OpenDiveIcon.png" width="128" alt="OpenDive icon">
+
 # OpenDive
 
-An open-source, Skydive-style computer-use agent for macOS. You give it a task
-(⌥⌘Space), it looks at the screen, and it drives the mouse and keyboard like a
-person, with a visible companion pointer, a status pill and a caption bubble.
+**A voice-first AI agent that sees your Mac's screen and drives it for you.**
 
+Talk to it or type a task. It looks at the screen, moves the mouse, clicks and types like a
+person, and shows what it is doing with an on-screen companion, a status pill and captions.
+
+![Platform](https://img.shields.io/badge/macOS-14%2B-111827)
+![Swift](https://img.shields.io/badge/Swift-6-F05138)
+![Model](https://img.shields.io/badge/model-Gemini%20Live-4285F4)
+![License](https://img.shields.io/badge/license-MIT-22C55E)
+![Status](https://img.shields.io/badge/status-prototype-F59E0B)
+
+**English** · [简体中文](./README.zh-CN.md)
+
+</div>
+
+---
+
+OpenDive is an independent, open-source take on the "AI that uses your computer" idea
+popularized by OpenAI's Skydive, built natively for macOS on Google's Gemini Live.
+It is a prototype: it works end to end on a real Mac, and it can also make mistakes on your
+real desktop. Watch it while it works.
+
+## What it does
+
+- **Voice conversation.** Click the mic and talk. OpenDive streams your microphone to Gemini Live,
+  answers out loud, and acts when you ask it to do something ("open Chrome and search for flights
+  to Tokyo", "turn on dark mode", "what does this error mean?"). The session stays open between
+  requests, and you can redirect it while it works.
+- **Typed tasks.** ⌥⌘Space opens the composer. Type a task; while it runs, anything you type
+  steers it ("use the other window").
+- **A visible companion.** A small glass tile with the OpenDive arrow sits on the agent's pointer,
+  with a status pill (Connecting…, Working, Listening, Completed) and a black caption for what
+  the model says.
+- **You stay in control.** Moving the mouse or typing pauses the agent's next action; pressing
+  Esc twice, ⌘⇧., the ■ in the pill or the × stops it. Risky steps can be shown as a countdown you
+  can cancel (`confirm`).
+
+## Requirements
+
+- macOS 14 or later, Xcode 16 / Swift 6 toolchain
+- A [Gemini API key](https://aistudio.google.com/apikey) with access to a Gemini Live model
+  (default `gemini-4-live`; change with `defaults write io.opendive.agent model <name>`)
+- Permissions you grant in System Settings › Privacy & Security: **Accessibility** (input),
+  **Screen Recording** (screenshots), **Microphone** and **Speech Recognition** (voice mode)
+
+## Quick start
+
+```bash
+git clone https://github.com/zicojiao/opendive.git
+cd opendive
+cp .env.example .env        # then put your key in it
+scripts/build.sh --run
 ```
-screenshot ──▶ Gemini Live (gemini-4-live) ──▶ computer(commands)
-     ▲                                              │
-     └── results + new screenshot ◀── run lines in order (first failure skips the rest)
+
+`scripts/build.sh` signs the app with your Apple Development identity if you have one. macOS
+ties the Accessibility and Screen Recording grants to the signature; with ad-hoc signing
+(no identity) you have to grant them again after every rebuild. Override with
+`OPENDIVE_SIGN_IDENTITY` and `OPENDIVE_BUNDLE_ID`.
+
+The key is read from `GEMINI_API_KEY` / `GOOGLE_API_KEY` in the environment, or from a `.env`
+next to the project. It is never logged.
+
+## How it works
+
+```mermaid
+flowchart LR
+    Mic["Microphone"] -->|16 kHz PCM| Live
+    Screen["ScreenCaptureKit screenshot"] -->|JPEG + context| Live["Gemini Live<br/>WebSocket"]
+    Live -->|"computer(commands)"| Exec["Executor<br/>line by line"]
+    Live -->|24 kHz voice + captions| UI["Companion, pill, caption"]
+    Exec --> Input["CGEvent input"]
+    Exec -->|results + new screenshot| Live
 ```
 
-## Commands (one per line, 0–1000 grid over the screenshot)
+The model acts through a single tool, `computer(commands)`, whose argument is a few lines of a
+small command language. Lines run in order; the first failure skips the rest of the batch and
+releases anything held. After each batch OpenDive waits until the screen stops changing, takes a
+new screenshot and sends it back with the results and a context header (time, held input, recent
+commands, displays).
 
-The grammar follows ChatGPT Skydive's line DSL, plus a few conveniences (`open`, `url`, `click X,Y`):
+### Command language
+
+Coordinates are on a 0–1000 grid over the screenshot.
 
 ```
 open APP · url ADDRESS
-move X,Y [fast|balanced|deliberate|PTS/S] · move +DX,-DY · moveX,Y
+move X,Y [fast|balanced|deliberate|PTS/S] · move +DX,-DY
 click [left|right|middle] [N] · click X,Y [BUTTON] [N] · doubleclick X,Y · rightclick X,Y
 drag X1,Y1 X2,Y2 · hold KEY|left|right|middle · release
-scroll X,Y up|down|left|right [N] · scroll DY[,DX] · scrollDY
-type TEXT · press cmd+l [N] · wait MS · sleepMS · display ID
-confirm MS X,Y TEXT                      review before a risky step (Cancel / Now / Esc)
+scroll X,Y up|down|left|right [N] · scroll DY[,DX]
+type TEXT · press cmd+l [N] · wait MS · display ID
+confirm MS X,Y TEXT                      countdown the user can cancel before a risky step
 rect|line|arrow X1,Y1 X2,Y2 [COLOR] [id NAME] · circle CX,CY,R · label X,Y [COLOR] : TEXT · clear [NAME]
 say TEXT · done TEXT
 ```
 
-## Skydive behaviors implemented
+Drawings (`rect`, `arrow`, `label`, …) are shown only to you and never appear in the model's
+screenshots.
 
-| Skydive | OpenDive |
-|---|---|
-| Line commands run as they arrive; first failure skips the rest | ✓ and every held key/button is released |
-| hold / release, held modifiers apply to later input | ✓ `Held:` is reported every turn |
-| Speed presets, log-distance motion timing | ✓ fast / balanced / deliberate / points per second |
-| Context header (date, time, monotonic time, held input, confirmed commands) | ✓ sent with every screenshot |
-| Large view follows the pointer across displays | ✓ plus `display ID` to switch |
-| `confirm MS X,Y` review | ✓ countdown pill with Cancel / Now, Esc cancels |
-| Ink (rect, circle, line, arrow, label) visible only to the user | ✓ overlay excluded from screenshots |
-| User input interrupts; Esc twice stops | ✓ |
-| Launcher steering while a task runs | ✓ type in the bar (⌥⌘Space) or `opendive://steer?text=` |
-| WebRTC video stream, OpenAI realtime backend | ✗ screenshots per turn over Gemini Live |
-| Tasks/notes/permanent memory, remote desktop, helper agent | ✗ not yet |
+## Privacy: what leaves your Mac
 
-## Build and run
+- **To Gemini Live (Google):** a screenshot of the display under the pointer at the start of a
+  task and after every batch of commands, the text of your task, and, in voice mode, your
+  microphone audio. While the model is speaking, silence is sent instead of the mic.
+- **Stays on your Mac:** the task logs in `~/Library/Logs/OpenDive/`. By default they hold only timings, command verbs and
+  errors, with no screenshots or text. `defaults write io.opendive.agent logLevel debug` also keeps
+  every screenshot the model saw and the full text (useful for debugging); `off` writes nothing.
+
+Move private windows out of view before starting a task.
+
+## Configuration
+
+| Setting | Default | |
+|---|---|---|
+| `defaults write io.opendive.agent model NAME` | `gemini-4-live` | Live model |
+| `… settle -float S` | `1.0` | Max wait for the screen to settle after actions |
+| `… silenceMs -int MS` | `350` | Silence that ends your spoken turn |
+| `… mediaResolution LOW\|MEDIUM\|HIGH` | `HIGH` | Screenshot detail sent to the model |
+| `… logLevel off\|metrics\|debug` | `metrics` | What task logs keep |
+| `… voiceProcessing -bool YES` | off | System echo cancellation (silent on some Macs) |
+
+Scripting and tests use the `opendive://` URL scheme. Because any web page or app can open these
+URLs, by default they can only show the composer (`run` fills in the task; you still press Return)
+or stop a task. To allow the routes below, opt in on your own Mac:
 
 ```bash
-scripts/build.sh --run
+defaults write io.opendive.agent allowURLControl -bool YES
+open -g "opendive://run?task=Open%20Chrome%20and%20search%20for%20weather"   # agent task
+open -g "opendive://exec?lines=open%20Google%20Chrome"          # run lines, no model
+open -g "opendive://voice"                                       # start a voice session
+open -g "opendive://stop"
 ```
 
-- Signs with your Apple Development identity so the Accessibility and Screen Recording
-  grants survive rebuilds (ad-hoc signatures invalidate them every build).
-- API key: `GEMINI_API_KEY` in the environment, or a `.env` next to the project
-  (`GEMINI_API_KEY=…`, or `OPENDIVE_CREDENTIALS_FILE=/path/to/.env`).
-- Logs and every screenshot the model saw: `~/Library/Logs/OpenDive/<time>/`.
-
-Scripting / testing:
-
-```bash
-open "opendive://run?task=Open%20play2048.co%20and%20play"   # agent task
-open "opendive://exec?lines=open%20Google%20Chrome"          # run lines, no model
-open "opendive://stop"
-```
-
-Stop a task: the ■ in the pill, Esc twice, or the menu bar icon.
-
-## Layout
+## Project layout
 
 | Path | What |
 |---|---|
-| `Sources/DiveKit/Commands` | Line DSL, parser, streaming line buffer |
-| `Sources/DiveKit/Input` | CGEvent driver (main actor), key map, app launcher |
-| `Sources/DiveKit/Screen` | ScreenCaptureKit frames, 0–1000 mapping, no-effect detection |
+| `Sources/DiveKit/Commands` | Command language and parser |
+| `Sources/DiveKit/Input` | CGEvent input driver, key map, app launcher |
+| `Sources/DiveKit/Screen` | ScreenCaptureKit capture, grid mapping, change detection |
 | `Sources/DiveKit/Model` | Gemini Live client, credentials |
-| `Sources/DiveKit/Agent` | Executor (Skydive semantics), agent loop, task log |
-| `Sources/OpenDive` | Menu bar app, companion overlay, command bar, URL scheme |
+| `Sources/DiveKit/Audio` | Two-way voice |
+| `Sources/DiveKit/Agent` | Agent loop, executor, task log |
+| `Sources/OpenDive` | The app: composer, companion, captions, drawings, menus, URL scheme |
 
-## Things we learned the hard way (gemini-4-live)
+## Lessons learned with Gemini Live
 
-- Only `AUDIO` output is accepted; act through a function and read `outputAudioTranscription`.
-- **Do not send screenshots as `realtimeInput.video`** — the model does not see them and
-  invents what is on screen. Send them as `clientContent` `inlineData`.
-- An image sent before a `toolResponse` is ignored. Answer the call with
-  `scheduling: SILENT`, then send the image + results as a new turn.
-- Tell the model when its actions changed nothing (frame diff around the focus point);
-  otherwise it repeats dead moves and hallucinates progress.
-- Text Input Source APIs hang off the main thread; keep the input driver on the main actor.
+- The Live model only answers in audio. Act through a function call and read the spoken words
+  from the output transcription.
+- Screenshots sent as `realtimeInput.video` were effectively invisible to the model; send them as
+  `clientContent` inline images.
+- An image sent before a `toolResponse` is ignored. Answer the call with `scheduling: SILENT`, then
+  send the new screenshot and results as a fresh turn.
+- Tell the model when its actions changed nothing (frame diff around the last action), or it
+  repeats dead moves and reports progress that did not happen.
+- Speech before a tool call delays the action by seconds. Asking the model not to narrate between
+  steps brought the median step from 2–6 s down to about 1.8 s.
+
+## Limitations
+
+- One screenshot per step (no continuous video), so fast-changing screens can be missed.
+- Keys and clicks go to whatever app is in front.
+- Hiding the system cursor while the agent works uses a private CoreGraphics call.
+
+## Contributing
+
+Issues and pull requests are welcome. Please run `swift test` before sending a change, and never
+commit API keys or `.env` files.
 
 ## Credits
 
 Key table adapted from [open-computer-use](https://github.com/iFurySt/open-computer-use) (MIT).
-Design informed by ChatGPT's Skydive, trycua/cua, simular-ai/Agent-S, vercel-labs/agent-desktop
-and google-gemini/computer-use-preview. See THIRD_PARTY_NOTICES.md.
+Ideas from OpenAI's Skydive, [trycua/cua](https://github.com/trycua/cua),
+[simular-ai/Agent-S](https://github.com/simular-ai/Agent-S) and
+[google-gemini/computer-use-preview](https://github.com/google-gemini/computer-use-preview).
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-## Voice (Skydive's main mode)
+OpenDive is not affiliated with or endorsed by OpenAI or Google.
 
-Click the mic in the composer (or `open -g opendive://voice`) to start a voice conversation with
-gemini-4-live: microphone audio streams up as 16 kHz PCM, the model's voice plays back at 24 kHz, and
-the pill reads **Listening** between requests. While the model talks, the mic is gated to silence so it
-never hears itself.
+## License
 
-- **Direct voice control** — an utterance made only of direction words (`left left up`, `左 左 上`)
-  presses the arrow keys the instant Live transcribes each word, with no model round trip. Anything
-  else goes to the model.
-- **Speed** — the model is told not to narrate between steps; after actions the screen is sampled
-  until it stops changing (≤ `settle`, default 1 s) instead of a fixed pause; end-of-speech detection
-  uses a 350 ms silence.
-- A/B knobs: `defaults write io.opendive.agent thinkingBudget -int 0`, `mediaResolution MEDIUM`,
-  `settle -float 0.6`, `silenceMs -int 350`, `voiceProcessing -bool YES` (system echo cancellation;
-  silent on some Macs).
+[MIT](LICENSE)

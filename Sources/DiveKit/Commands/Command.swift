@@ -1,6 +1,6 @@
 import Foundation
 
-/// One line of the OpenDive command language, modeled on ChatGPT Skydive's line DSL
+/// One line of the OpenDive command language (a small line-oriented DSL)
 /// (move/click/hold/release/scroll/text/press/sleep/confirm + ink), with a few
 /// conveniences (click X,Y, url, open). Coordinates are X,Y on a 0–1000 grid over the
 /// screenshot the model saw; relative moves (+dx,-dy) use the same units.
@@ -16,11 +16,11 @@ public enum Command: Equatable, Sendable {
     case url(String)
     case move(x: Double, y: Double, speed: Speed?)
     case moveBy(dx: Double, dy: Double, speed: Speed?)
-    /// x/y nil = click where the pointer is (Skydive's `click`).
+    /// x/y nil = click where the pointer is.
     case click(x: Double?, y: Double?, button: Button, count: Int)
     case drag(x1: Double, y1: Double, x2: Double, y2: Double)
     case scroll(x: Double, y: Double, direction: Direction, notches: Int)
-    /// Skydive `scrollDY[,DX]`: grid units at the pointer, positive = down/right.
+    /// `scrollDY[,DX]`: grid units at the pointer, positive = down/right.
     case scrollBy(dy: Double, dx: Double)
     case type(String)
     case press(keys: [String], count: Int)
@@ -48,7 +48,7 @@ public enum Command: Equatable, Sendable {
     }
 }
 
-/// Drawings shown only to the user (Skydive "ink"); never part of the model's screenshots.
+/// Drawings shown only to the user ("ink"); never part of the model's screenshots.
 public struct Ink: Equatable, Sendable {
     public enum Shape: Equatable, Sendable {
         case rect(x1: Double, y1: Double, x2: Double, y2: Double)
@@ -106,7 +106,7 @@ public enum CommandParser {
         for prefix in ["- ", "* ", "> "] where line.hasPrefix(prefix) { line = String(line.dropFirst(2)) }
         if let r = line.range(of: #"^\d+[.)]\s+"#, options: .regularExpression) { line.removeSubrange(r) }
         if line.hasPrefix("#") || line.hasPrefix("//") { return .success(.ignored(line)) }
-        // Skydive's compact forms: moveX,Y · scrollDY · sleepMS
+        // Compact forms: moveX,Y · scrollDY · sleepMS
         if let r = line.range(of: #"^(move|scroll|sleep|wait)(?=[-+\d])"#, options: [.regularExpression, .caseInsensitive]) {
             line.insert(" ", at: r.upperBound)
         }
