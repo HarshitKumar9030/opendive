@@ -9,11 +9,7 @@
 对它说话或输入任务。它会看屏幕、移动鼠标、点击和打字，就像一个人在用电脑；
 屏幕上的伴随光标、状态胶囊和字幕会告诉你它正在做什么。
 
-![Platform](https://img.shields.io/badge/macOS-14%2B-111827)
-![Swift](https://img.shields.io/badge/Swift-6-F05138)
-![Model](https://img.shields.io/badge/model-Gemini%20Live-4285F4)
-![License](https://img.shields.io/badge/license-MIT-22C55E)
-![Status](https://img.shields.io/badge/status-prototype-F59E0B)
+![Model](https://img.shields.io/badge/model-Gemini%20Live-4285F4) ![License](https://img.shields.io/badge/license-MIT-22C55E)
 
 [English](./README.md) · **简体中文**
 
@@ -21,15 +17,13 @@
 
 ---
 
-OpenDive 是一个独立的开源项目，实现了 OpenAI Skydive 所代表的「让 AI 直接使用你的电脑」这一思路，
-原生运行在 macOS 上，模型使用 Google Gemini Live。它目前是原型：在真实的 Mac 上可以端到端运行，
-但也可能在你的真实桌面上犯错。它工作时请留意它的操作。
+OpenDive 是一款受 OpenAI Skydive 启发的开源 macOS 桌面智能体。当前原型直连 Gemini Live。
+它会在你的真实桌面上点击和输入，使用时请留意它的操作。
 
 ## 功能
 
-- **语音对话。** 点麦克风直接说话。OpenDive 把麦克风音频实时传给 Gemini Live，在屏幕上用简短字幕回复你，
-  需要时直接动手（「打开 Chrome 搜一下去东京的机票」「打开深色模式」「这个报错是什么意思？」）。一次会话可以连续提多个请求，随时可以打断它或改口。
-  语音播报默认关闭（只会增加等待），可用 `voiceReplies` 开启。
+- **语音对话。** 点麦克风直接说话。OpenDive 把麦克风音频实时传给 Gemini Live，一次会话可以连续提多个请求。
+  试试「打开深色模式」或「帮我解释这个报错」。默认以字幕回复，可用 `voiceReplies` 开启语音播报。
 - **文字任务。** ⌥⌘Space 打开输入框，输入任务；任务运行中再输入的内容会实时调整它（「换另一个窗口」）。
 - **可见的伴随光标。** 一块带 OpenDive 箭头的玻璃小方块跟随智能体的指针，下面是状态胶囊
   （Connecting…、Working、Listening、Completed）和显示模型说话内容的黑色字幕。
@@ -142,34 +136,24 @@ open -g "opendive://stop"
 | `Sources/DiveKit/Agent` | 智能体循环、执行器、任务日志 |
 | `Sources/OpenDive` | 应用本身：输入框、伴随光标、字幕、标注、菜单、URL scheme |
 
-## 使用 Gemini Live 的经验
+## 路线图
 
-- Live 模型只能用音频回答：通过函数调用来操作，从输出转写里读取它说的话。
-- 以 `realtimeInput.video` 发送的截图模型基本看不到；要用 `clientContent` 内联图片发送。
-- 在 `toolResponse` 之前发送的图片会被忽略。先用 `scheduling: SILENT` 回复调用，再把新截图和结果作为新一轮发送。
-- 操作没有改变画面时要明确告诉模型（比较上一步操作附近的画面），否则它会重复无效操作，还会报告并未发生的进展。
-- 模型在调用工具前说话会让操作延迟好几秒。要求它步骤之间不说话后，每步的中位耗时从 2–6 秒降到约 1.8 秒。
+Agora 集成还在规划中，运行当前原型无需 Agora 账号。
 
-## 已知限制
+- [ ] **Agora Voice Agent** — 接入 Agora Agent SDK，让你可以用语音打断任务、纠正操作目标，并在同一次对话中继续。
+- [ ] **Agora RTC** — 通过 RTC 传输实时音频，并评估屏幕共享能否减少两次截图之间漏掉的界面变化。鼠标和键盘操作仍由 Mac 本地执行。
+- [ ] **响应速度对比** — 在同一台 Mac、同一网络下执行相同任务，对比直连 Gemini Live 和接入 Agora 后的表现。
+  测量从说完指令到首次可见操作的时间，以及从喊停到最后一次鼠标或键盘输入的时间。
 
-- 每步一张截图（不是连续视频），变化很快的画面可能漏看。
-- 按键和点击作用于当前最前面的应用。
-- 智能体工作时隐藏系统光标用到了一个 CoreGraphics 私有接口。
+## 相关链接
 
-## 参与贡献
-
-欢迎提 Issue 和 Pull Request。提交前请运行 `swift test`，并且不要提交 API Key 或 `.env` 文件。
+- [LINUX DO](https://linux.do/)
 
 ## 致谢
 
-键位表改编自 [open-computer-use](https://github.com/iFurySt/open-computer-use)（MIT）。
-思路参考了 OpenAI 的 Skydive、[trycua/cua](https://github.com/trycua/cua)、
-[simular-ai/Agent-S](https://github.com/simular-ai/Agent-S) 和
-[google-gemini/computer-use-preview](https://github.com/google-gemini/computer-use-preview)。
-详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-
-OpenDive 与 OpenAI、Google 没有任何关联，也未获得其认可。
+- 灵感来自 Skydive、[cua](https://github.com/trycua/cua)、[Agent-S](https://github.com/simular-ai/Agent-S) 和 [computer-use-preview](https://github.com/google-gemini/computer-use-preview)。
+- 键位表改编自 [open-computer-use](https://github.com/iFurySt/open-computer-use)（[MIT 声明](THIRD_PARTY_NOTICES.md)）。
 
 ## 许可证
 
-[MIT](LICENSE)
+[MIT 许可](LICENSE)

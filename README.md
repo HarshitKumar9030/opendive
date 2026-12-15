@@ -9,11 +9,7 @@
 Talk to it or type a task. It looks at the screen, moves the mouse, clicks and types like a
 person, and shows what it is doing with an on-screen companion, a status pill and captions.
 
-![Platform](https://img.shields.io/badge/macOS-14%2B-111827)
-![Swift](https://img.shields.io/badge/Swift-6-F05138)
-![Model](https://img.shields.io/badge/model-Gemini%20Live-4285F4)
-![License](https://img.shields.io/badge/license-MIT-22C55E)
-![Status](https://img.shields.io/badge/status-prototype-F59E0B)
+![Model](https://img.shields.io/badge/model-Gemini%20Live-4285F4) ![License](https://img.shields.io/badge/license-MIT-22C55E)
 
 **English** · [简体中文](./README.zh-CN.md)
 
@@ -21,18 +17,15 @@ person, and shows what it is doing with an on-screen companion, a status pill an
 
 ---
 
-OpenDive is an independent, open-source take on the "AI that uses your computer" idea
-popularized by OpenAI's Skydive, built natively for macOS on Google's Gemini Live.
-It is a prototype: it works end to end on a real Mac, and it can also make mistakes on your
-real desktop. Watch it while it works.
+OpenDive is an open-source macOS agent inspired by OpenAI's Skydive. The current prototype
+connects directly to Gemini Live. It can click and type on your real desktop, so watch it
+while it works.
 
 ## What it does
 
-- **Voice conversation.** Click the mic and talk. OpenDive streams your microphone to Gemini Live,
-  replies with a short caption on screen, and acts when you ask it to do something ("open Chrome and search for flights
-  to Tokyo", "turn on dark mode", "what does this error mean?"). The session stays open between
-  requests, and you can talk over it or redirect it at any time. Spoken replies are off by
-  default (they add nothing but delay); turn them on with `voiceReplies`.
+- **Voice conversation.** Click the mic and talk. OpenDive streams your microphone to Gemini Live
+  and keeps the session open between requests. Try “Turn on dark mode” or “What does this error mean?”
+  Replies appear as captions by default. Turn on `voiceReplies` for spoken replies.
 - **Typed tasks.** ⌥⌘Space opens the composer. Type a task; while it runs, anything you type
   steers it ("use the other window").
 - **A visible companion.** A small glass tile with the OpenDive arrow sits on the agent's pointer,
@@ -158,39 +151,26 @@ open -g "opendive://stop"
 | `Sources/DiveKit/Agent` | Agent loop, executor, task log |
 | `Sources/OpenDive` | The app: composer, companion, captions, drawings, menus, URL scheme |
 
-## Lessons learned with Gemini Live
+## Roadmap
 
-- The Live model only answers in audio. Act through a function call and read the spoken words
-  from the output transcription.
-- Screenshots sent as `realtimeInput.video` were effectively invisible to the model; send them as
-  `clientContent` inline images.
-- An image sent before a `toolResponse` is ignored. Answer the call with `scheduling: SILENT`, then
-  send the new screenshot and results as a fresh turn.
-- Tell the model when its actions changed nothing (frame diff around the last action), or it
-  repeats dead moves and reports progress that did not happen.
-- Speech before a tool call delays the action by seconds. Asking the model not to narrate between
-  steps brought the median step from 2–6 s down to about 1.8 s.
+Agora integration is planned. You can run the current prototype without an Agora account.
 
-## Limitations
+- [ ] **Agora Voice Agent** — Integrate the Agora Agent SDK so you can interrupt a task by
+  voice, correct the target and continue in the same conversation.
+- [ ] **Agora RTC** — Carry live audio over RTC and evaluate screen sharing for tasks where
+  the interface changes between screenshots. Keep mouse and keyboard control on the Mac.
+- [ ] **Measure responsiveness** — Compare both setups on the same Mac, network and tasks.
+  Measure time from the end of a request to the first visible action, and from “stop” to
+  the last input event.
 
-- One screenshot per step (no continuous video), so fast-changing screens can be missed.
-- Keys and clicks go to whatever app is in front.
-- Hiding the system cursor while the agent works uses a private CoreGraphics call.
+## Related links
 
-## Contributing
-
-Issues and pull requests are welcome. Please run `swift test` before sending a change, and never
-commit API keys or `.env` files.
+- [LINUX DO](https://linux.do/)
 
 ## Credits
 
-Key table adapted from [open-computer-use](https://github.com/iFurySt/open-computer-use) (MIT).
-Ideas from OpenAI's Skydive, [trycua/cua](https://github.com/trycua/cua),
-[simular-ai/Agent-S](https://github.com/simular-ai/Agent-S) and
-[google-gemini/computer-use-preview](https://github.com/google-gemini/computer-use-preview).
-See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-OpenDive is not affiliated with or endorsed by OpenAI or Google.
+- Inspired by Skydive, [cua](https://github.com/trycua/cua), [Agent-S](https://github.com/simular-ai/Agent-S) and [computer-use-preview](https://github.com/google-gemini/computer-use-preview).
+- Key map adapted from [open-computer-use](https://github.com/iFurySt/open-computer-use) ([MIT notice](THIRD_PARTY_NOTICES.md)).
 
 ## License
 
