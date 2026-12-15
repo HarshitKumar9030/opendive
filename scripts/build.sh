@@ -49,7 +49,6 @@ cat > "$C/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$(date +%Y%m%d%H%M)</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSSpeechRecognitionUsageDescription</key><string>OpenDive recognizes spoken directions on this Mac for instant control.</string>
   <key>NSMicrophoneUsageDescription</key><string>OpenDive listens while you talk to it.</string>
   <key>NSScreenCaptureUsageDescription</key><string>OpenDive looks at your screen to operate your Mac for you.</string>
   <key>CFBundleURLTypes</key><array><dict>

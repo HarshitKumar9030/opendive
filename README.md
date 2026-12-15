@@ -29,9 +29,10 @@ real desktop. Watch it while it works.
 ## What it does
 
 - **Voice conversation.** Click the mic and talk. OpenDive streams your microphone to Gemini Live,
-  answers out loud, and acts when you ask it to do something ("open Chrome and search for flights
+  replies with a short caption on screen, and acts when you ask it to do something ("open Chrome and search for flights
   to Tokyo", "turn on dark mode", "what does this error mean?"). The session stays open between
-  requests, and you can redirect it while it works.
+  requests, and you can talk over it or redirect it at any time. Spoken replies are off by
+  default (they add nothing but delay); turn them on with `voiceReplies`.
 - **Typed tasks.** ⌥⌘Space opens the composer. Type a task; while it runs, anything you type
   steers it ("use the other window").
 - **A visible companion.** A small glass tile with the OpenDive arrow sits on the agent's pointer,
@@ -47,7 +48,7 @@ real desktop. Watch it while it works.
 - A [Gemini API key](https://aistudio.google.com/apikey) with access to a Gemini Live model
   (default `gemini-4-live`; change with `defaults write io.opendive.agent model <name>`)
 - Permissions you grant in System Settings › Privacy & Security: **Accessibility** (input),
-  **Screen Recording** (screenshots), **Microphone** and **Speech Recognition** (voice mode)
+  **Screen Recording** (screenshots), **Microphone** (voice mode)
 
 ## Quick start
 
@@ -73,7 +74,7 @@ flowchart LR
     Mic["Microphone"] -->|16 kHz PCM| Live
     Screen["ScreenCaptureKit screenshot"] -->|JPEG + context| Live["Gemini Live<br/>WebSocket"]
     Live -->|"computer(commands)"| Exec["Executor<br/>line by line"]
-    Live -->|24 kHz voice + captions| UI["Companion, pill, caption"]
+    Live -->|captions| UI["Companion, pill, caption"]
     Exec --> Input["CGEvent input"]
     Exec -->|results + new screenshot| Live
 ```
@@ -83,6 +84,13 @@ small command language. Lines run in order; the first failure skips the rest of 
 releases anything held. After each batch OpenDive waits until the screen stops changing, takes a
 new screenshot and sends it back with the results and a context header (time, held input, recent
 commands, displays).
+
+Voice and typed tasks use the same desktop controls. Speech transcripts never trigger local
+keystrokes. The model can request a key press through the tool when the instruction and screen
+context call for it.
+
+For DiveKit clients, the former `DirectVoice` and `Agent.directionKeys` shortcuts have been removed.
+Use `Agent.startVoice()` for a voice session or `Agent.onHeard` to observe transcripts.
 
 ### Command language
 
@@ -107,7 +115,7 @@ screenshots.
 
 - **To Gemini Live (Google):** a screenshot of the display under the pointer at the start of a
   task and after every batch of commands, the text of your task, and, in voice mode, your
-  microphone audio. While the model is speaking, silence is sent instead of the mic.
+  microphone audio.
 - **Stays on your Mac:** the task logs in `~/Library/Logs/OpenDive/`. By default they hold only timings, command verbs and
   errors, with no screenshots or text. `defaults write io.opendive.agent logLevel debug` also keeps
   every screenshot the model saw and the full text (useful for debugging); `off` writes nothing.
@@ -123,6 +131,7 @@ Move private windows out of view before starting a task.
 | `… silenceMs -int MS` | `350` | Silence that ends your spoken turn |
 | `… mediaResolution LOW\|MEDIUM\|HIGH` | `HIGH` | Screenshot detail sent to the model |
 | `… logLevel off\|metrics\|debug` | `metrics` | What task logs keep |
+| `… voiceReplies -bool YES` | off | Also speak replies aloud (the mic is muted while it talks) |
 | `… voiceProcessing -bool YES` | off | System echo cancellation (silent on some Macs) |
 
 Scripting and tests use the `opendive://` URL scheme. Because any web page or app can open these

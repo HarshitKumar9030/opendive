@@ -15,7 +15,7 @@ final class CommandParserTests: XCTestCase {
     func testTextIsNeverRewritten() {
         XCTAssertEqual(parse("type 1, 2"), .type("1, 2"))
         XCTAssertEqual(parse("type hello\\nworld"), .type("hello\nworld"))
-        XCTAssertEqual(parse("url 2048 game"), .url("2048 game"))
+        XCTAssertEqual(parse("url train times"), .url("train times"))
     }
     func testKeys() {
         XCTAssertEqual(parse("press cmd+l"), .press(keys: ["cmd", "l"], count: 1))
@@ -64,6 +64,14 @@ final class FrameDiffTests: XCTestCase {
         return ScreenCapture.encodeJPEG(ctx.makeImage()!)!
     }
     func frame(_ d: Data) -> Frame { Frame(jpeg: d, pixelSize: CGSize(width: 200, height: 100), bounds: .init(x: 0, y: 0, width: 200, height: 100), displayID: 1) }
+    func testDoesNotCompareUnrelatedScreens() {
+        let a = frame(jpeg(0.2))
+        let region = FrameDiff.region(around: 500, 500)
+        let other = Frame(jpeg: a.jpeg, pixelSize: a.pixelSize, bounds: a.bounds, displayID: 2)
+        let moved = Frame(jpeg: a.jpeg, pixelSize: a.pixelSize, bounds: a.bounds.offsetBy(dx: 100, dy: 0), displayID: 1)
+        XCTAssertNil(FrameDiff.change(a, other, region: region))
+        XCTAssertNil(FrameDiff.change(a, moved, region: region))
+    }
     func testDetectsChangeAndNoChange() {
         let a = frame(jpeg(0.2)), b = frame(jpeg(0.2)), c = frame(jpeg(0.8))
         let r = FrameDiff.region(around: 500, 500)
@@ -126,8 +134,8 @@ final class GrammarTests: XCTestCase {
 final class SpokenCommandTests: XCTestCase {
     func testSpokenCommandsDetected() {
         XCTAssertEqual(Agent.spokenCommands("press down, press left,"), ["press down", "press left"])
-        XCTAssertNil(Agent.spokenCommands("现在的分数是 1576 分。"))
-        XCTAssertNil(Agent.spokenCommands("The game is over, the score is 1576."))
+        XCTAssertNil(Agent.spokenCommands("当前文件大小为 16 MB。"))
+        XCTAssertNil(Agent.spokenCommands("The document has 12 pages."))
         XCTAssertNil(Agent.spokenCommands(""))
     }
 }
@@ -144,30 +152,6 @@ final class SpaceCoordinateTests: XCTestCase {
     }
 }
 
-final class DirectionTests: XCTestCase {
-    func testDirections() {
-        XCTAssertEqual(Agent.directionKeys("Left, left, up."), ["left", "left", "up"])
-        XCTAssertEqual(Agent.directionKeys("左 左 上 下"), ["left", "left", "up", "down"])
-        XCTAssertEqual(Agent.directionKeys("go right then down"), ["right", "down"])
-        XCTAssertEqual(Agent.directionKeys("向左，再向右"), ["left", "right"])
-        XCTAssertNil(Agent.directionKeys("open up chrome"))
-        XCTAssertNil(Agent.directionKeys("upper"))
-        XCTAssertNil(Agent.directionKeys("现在分数是多少"))
-        XCTAssertNil(Agent.directionKeys(""))
-    }
-}
-
-final class DirectVoiceTests: XCTestCase {
-    func testOnlyPureDirectionUtterances() {
-        XCTAssertEqual(DirectVoice.directions(in: ["Left", "left", "up"]), ["left", "left", "up"])
-        XCTAssertEqual(DirectVoice.directions(in: ["go", "right", "and", "down"]), ["right", "down"])
-        XCTAssertNil(DirectVoice.directions(in: ["turn", "right"]))
-        XCTAssertNil(DirectVoice.directions(in: ["write", "it", "down"]))
-        XCTAssertNil(DirectVoice.directions(in: ["write"]))
-        XCTAssertEqual(DirectVoice.directions(in: ["go"]), [])
-    }
-}
-
 final class TaskLogTests: XCTestCase {
     func testMetricsRedactsContent() {
         let r = TaskLog.redact(["text": "my secret task", "line": "type hunter2", "ms": 12, "key": "left"])
@@ -175,5 +159,13 @@ final class TaskLogTests: XCTestCase {
         XCTAssertEqual(r["line"] as? String, "type")
         XCTAssertEqual(r["ms"] as? Int, 12)
         XCTAssertEqual(r["key"] as? String, "left")
+    }
+}
+
+final class CommandLinesTests: XCTestCase {
+    func testLiteralBackslashN() {
+        XCTAssertEqual(Agent.lines("url wikipedia.org\\npress return"), ["url wikipedia.org", "press return"])
+        XCTAssertEqual(Agent.lines("press left\npress up"), ["press left", "press up"])
+        XCTAssertEqual(Agent.lines("type a\\nb\npress return"), ["type a\\nb", "press return"])
     }
 }

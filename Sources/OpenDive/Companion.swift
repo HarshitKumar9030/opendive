@@ -14,6 +14,10 @@ import QuartzCore
     enum State: Equatable { case working(String), thinking(String), done, stopped, failed }
 
     var onStop: (() -> Void)?
+    /// ▶ in the pill after a stop: continue the task.
+    var onContinue: (() -> Void)?
+    /// Whether there is something to continue (set by the app).
+    var canContinue = false { didSet { pillView.canContinue = canContinue; refreshPill() } }
     /// × on the companion: "Stop and hide composer".
     var onClose: (() -> Void)?
 
@@ -32,6 +36,8 @@ import QuartzCore
     private var fade: DispatchWorkItem?
     private var speechTimer: DispatchWorkItem?
     private var sayText: String?
+    /// The streamed reply so far, so it can be shown whole once the model's turn ends.
+    private var lastSpeech = ""
 
     /// Stop reasons, shown verbatim.
     static let stopReasons: Set<String> = ["Escape pressed twice", "Stop shortcut pressed", "Stopped from the Dock",
@@ -51,6 +57,7 @@ import QuartzCore
         pill.contentView = pillView
         bubble.contentView = captionView
         pillView.onStop = { [weak self] in self?.onStop?() }
+        pillView.onContinue = { [weak self] in self?.onContinue?() }
         pillView.toolTip = "Command Shift Period to stop"
         let x = CircleButton(symbol: "xmark", diameter: 24) { [weak self] in self?.onClose?(); self?.hide() }
         x.toolTip = "Stop and hide composer"
@@ -98,6 +105,7 @@ import QuartzCore
     /// fragments never flash. `finish` always replaces it, and the next action clears it.
     func speak(_ text: String) {
         guard !finished else { return }
+        lastSpeech = text
         // A `say` line was already shown whole by acting(_:); do not re-stream it.
         if let sayText, text.trimmingCharacters(in: .whitespacesAndNewlines) == sayText { return }
         speechTimer?.cancel(); speechTimer = nil
@@ -111,6 +119,17 @@ import QuartzCore
         }
         speechTimer = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+    }
+
+    /// The model finished its reply: show all of it (wrapping over several lines if needed),
+    /// with no trailing "…".
+    func speechEnded() {
+        speechTimer?.cancel(); speechTimer = nil
+        let full = lastSpeech.trimmingCharacters(in: .whitespacesAndNewlines)
+        lastSpeech = ""
+        guard !finished, !full.isEmpty else { return }
+        if let sayText, full == sayText { return }
+        setCaption(full)
     }
 
     /// A command line started. `say` lines arrive as captions next; any other action makes
@@ -148,8 +167,14 @@ import QuartzCore
         }
         setCaption(text)
         finished = true
-        let reading = min(20, 5 + Double(text.count) * 0.07)
+        // Stopped or failed: stay up longer so ▶ can be clicked.
+        let reading = state == .done ? min(20, 5 + Double(text.count) * 0.07) : 45
         scheduleFade(after: reading)
+    }
+
+    private func refreshPill() {
+        pill.ignoresMouseEvents = !pillView.showsButton
+        pillView.toolTip = pillView.showsContinue ? "Continue" : "Command Shift Period to stop"
     }
 
     func hide() {
@@ -168,7 +193,7 @@ import QuartzCore
         buddyView.busy = {
             switch new { case .working, .thinking: return true; default: return false }
         }()
-        pill.ignoresMouseEvents = !pillView.showsStop
+        refreshPill()
         // The companion sits on the agent's click point: draggable only while listening or finished,
         // never while the agent may click through it.
         buddy.ignoresMouseEvents = {
@@ -479,7 +504,7 @@ extension Companion {
         while i < text.endIndex {
             let c = text[i]
             let next = text.index(after: i)
-            // "." ends a sentence only before whitespace (not 3.5 or play2048.co); at the very end
+            // "." ends a sentence only before whitespace (not 3.5 or example.org); at the very end
             // of a stream more digits may follow, so it counts there only when the text is final.
             if enders.contains(c), c != "." || (next == text.endIndex ? final : text[next].isWhitespace) {
                 end = next
@@ -514,6 +539,15 @@ extension Companion {
 
 final class PillView: NSView {
     var onStop: (() -> Void)?
+    /// ▶ after a stop or failure: start again.
+    var onContinue: (() -> Void)?
+    var canContinue = false { didSet { if canContinue != oldValue { refresh() } } }
+    var showsContinue: Bool {
+        guard canContinue else { return false }
+        switch state { case .stopped, .failed: return true; default: return false }
+    }
+    /// The round button on the right: ■ while working, ▶ after a stop.
+    var showsButton: Bool { showsStop || showsContinue }
     var state: Companion.State = .done {
         didSet { if state != oldValue { refresh() } }
     }
@@ -554,7 +588,7 @@ final class PillView: NSView {
     override var intrinsicContentSize: NSSize {
         let w = (title as NSString).size(withAttributes: [.font: Self.font]).width
         // Layout: [14][icon 14 + 6 when finished][text][8 | stop 20][4] or [14] at the end.
-        return NSSize(width: ceil(14 + (showsIcon ? 20 : 0) + w + (showsStop ? 8 + 20 + 4 : 14)), height: Self.height)
+        return NSSize(width: ceil(14 + (showsIcon ? 20 : 0) + w + (showsButton ? 8 + 20 + 4 : 14)), height: Self.height)
     }
 
     private var showsIcon: Bool { !showsStop }
@@ -617,12 +651,23 @@ final class PillView: NSView {
         let size = (title as NSString).size(withAttributes: attrs)
         (title as NSString).draw(at: NSPoint(x: icon.maxX + (showsIcon ? 6 : 0), y: r.midY - size.height / 2 + 0.5), withAttributes: attrs)
 
-        if showsStop {
+        if showsButton {
             let s = stopRect
             NSColor(white: 0.04, alpha: 1).setFill()
             NSBezierPath(ovalIn: s).fill()
             NSColor.white.setFill()
-            NSBezierPath(roundedRect: s.insetBy(dx: 6.5, dy: 6.5), xRadius: 1.2, yRadius: 1.2).fill()
+            if showsContinue {
+                // ▶, nudged right so it looks centred.
+                let play = NSBezierPath()
+                play.move(to: NSPoint(x: s.midX - 3, y: s.midY + 4.5))
+                play.line(to: NSPoint(x: s.midX + 4.5, y: s.midY))
+                play.line(to: NSPoint(x: s.midX - 3, y: s.midY - 4.5))
+                play.close()
+                play.lineJoinStyle = .round; play.lineWidth = 1.5
+                NSColor.white.setStroke(); play.stroke(); play.fill()
+            } else {
+                NSBezierPath(roundedRect: s.insetBy(dx: 6.5, dy: 6.5), xRadius: 1.2, yRadius: 1.2).fill()
+            }
         }
     }
 
@@ -634,11 +679,12 @@ final class PillView: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        showsStop && stopRect.insetBy(dx: -6, dy: -6).contains(convert(point, from: superview)) ? self : nil
+        showsButton && stopRect.insetBy(dx: -6, dy: -6).contains(convert(point, from: superview)) ? self : nil
     }
 
     override func mouseDown(with event: NSEvent) {
-        if showsStop && stopRect.insetBy(dx: -6, dy: -6).contains(convert(event.locationInWindow, from: nil)) { onStop?() }
+        guard showsButton, stopRect.insetBy(dx: -6, dy: -6).contains(convert(event.locationInWindow, from: nil)) else { return }
+        if showsContinue { onContinue?() } else { onStop?() }
     }
 }
 

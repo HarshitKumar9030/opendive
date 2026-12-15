@@ -71,7 +71,7 @@ public struct CommandError: Error, Equatable, Sendable, CustomStringConvertible 
 
 public enum CommandParser {
     public static let reference = """
-    open APP                 open or activate an app by name, e.g. open Google Chrome
+    open APP                 open or activate an app by name
     url ADDRESS              in the frontmost browser: focus the address bar, type ADDRESS, press Return
     move X,Y [SPEED]         move the pointer; SPEED is fast, balanced (default), deliberate, or points per second
     move +DX,-DY [SPEED]     move relative to the pointer
@@ -133,7 +133,7 @@ public enum CommandParser {
 
         switch name {
         case "open":
-            return rest.isEmpty ? fail("Use open APP, e.g. open Google Chrome.") : .success(.open(rest))
+            return rest.isEmpty ? fail("Use open APP with the application name.") : .success(.open(rest))
         case "url", "goto", "navigate":
             return rest.isEmpty ? fail("Use url ADDRESS.") : .success(.url(rest))
 

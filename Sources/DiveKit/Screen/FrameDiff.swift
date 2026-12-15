@@ -2,12 +2,11 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-/// Tells the model when its actions had no visible effect — e.g. a 2048 move in a
-/// direction where no tile can slide. Without this, models keep pressing the same
-/// keys and then hallucinate progress.
+/// Measures local visual changes. A quiet region alone cannot establish the outcome of an action.
 public enum FrameDiff {
     /// Mean absolute grayscale difference (0–255) of a region given in 0–1000 grid units.
     public static func change(_ a: Frame, _ b: Frame, region: CGRect) -> Double? {
+        guard a.displayID == b.displayID, a.bounds == b.bounds else { return nil }
         guard let ia = image(a.jpeg), let ib = image(b.jpeg) else { return nil }
         guard let ta = thumbnail(ia, region: region), let tb = thumbnail(ib, region: region), ta.count == tb.count else { return nil }
         var sum = 0

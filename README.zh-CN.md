@@ -27,8 +27,9 @@ OpenDive 是一个独立的开源项目，实现了 OpenAI Skydive 所代表的�
 
 ## 功能
 
-- **语音对话。** 点麦克风直接说话。OpenDive 把麦克风音频实时传给 Gemini Live，用语音回答你，
-  需要时直接动手（「打开 Chrome 搜一下去东京的机票」「打开深色模式」「这个报错是什么意思？」）。一次会话可以连续提多个请求，它工作时也可以随时改口。
+- **语音对话。** 点麦克风直接说话。OpenDive 把麦克风音频实时传给 Gemini Live，在屏幕上用简短字幕回复你，
+  需要时直接动手（「打开 Chrome 搜一下去东京的机票」「打开深色模式」「这个报错是什么意思？」）。一次会话可以连续提多个请求，随时可以打断它或改口。
+  语音播报默认关闭（只会增加等待），可用 `voiceReplies` 开启。
 - **文字任务。** ⌥⌘Space 打开输入框，输入任务；任务运行中再输入的内容会实时调整它（「换另一个窗口」）。
 - **可见的伴随光标。** 一块带 OpenDive 箭头的玻璃小方块跟随智能体的指针，下面是状态胶囊
   （Connecting…、Working、Listening、Completed）和显示模型说话内容的黑色字幕。
@@ -41,7 +42,7 @@ OpenDive 是一个独立的开源项目，实现了 OpenAI Skydive 所代表的�
 - 能使用 Gemini Live 模型的 [Gemini API Key](https://aistudio.google.com/apikey)
   （默认 `gemini-4-live`，可用 `defaults write io.opendive.agent model <名称>` 更换）
 - 在「系统设置 › 隐私与安全性」中授予：**辅助功能**（输入）、**屏幕录制**（截图）、
-  **麦克风**和**语音识别**（语音模式）
+  **麦克风**（语音模式）
 
 ## 快速开始
 
@@ -65,7 +66,7 @@ flowchart LR
     Mic["麦克风"] -->|16 kHz PCM| Live
     Screen["ScreenCaptureKit 截图"] -->|JPEG + 上下文| Live["Gemini Live<br/>WebSocket"]
     Live -->|"computer(commands)"| Exec["执行器<br/>逐行执行"]
-    Live -->|24 kHz 语音 + 字幕| UI["伴随光标、胶囊、字幕"]
+    Live -->|字幕| UI["伴随光标、胶囊、字幕"]
     Exec --> Input["CGEvent 输入"]
     Exec -->|结果 + 新截图| Live
 ```
@@ -73,6 +74,10 @@ flowchart LR
 模型只通过一个工具 `computer(commands)` 操作电脑，参数是几行简单的指令语言。指令按顺序执行；
 任何一行失败都会跳过本批剩余指令，并松开所有按住的键和鼠标键。每批执行后，OpenDive 等屏幕不再变化，
 重新截图，连同执行结果和上下文（时间、按住的输入、最近执行的指令、显示器）一起发回模型。
+
+语音和文字任务共用同一套桌面控制。语音转写不会直接触发本机按键。需要按键时，模型根据用户指令和屏幕内容调用工具。
+
+DiveKit 已移除 `DirectVoice` 和 `Agent.directionKeys` 两个快捷接口。应用可用 `Agent.startVoice()` 启动语音会话，通过 `Agent.onHeard` 接收转写。
 
 ### 指令语言
 
@@ -95,7 +100,7 @@ say TEXT · done TEXT
 ## 隐私：哪些数据会离开你的 Mac
 
 - **发送给 Gemini Live（Google）：** 任务开始时和每批指令执行后，指针所在显示器的截图；你的任务文字；
-  语音模式下的麦克风音频。模型说话期间发送的是静音，而不是麦克风声音。
+  语音模式下的麦克风音频。
 - **只留在本机：** `~/Library/Logs/OpenDive/` 中的任务日志。
   默认只记录耗时、指令类型和错误，不保存截图和文字内容。`defaults write io.opendive.agent logLevel debug`
   会额外保存模型看到的每张截图和完整文字（便于调试）；设为 `off` 则什么都不写。
@@ -111,6 +116,7 @@ say TEXT · done TEXT
 | `… silenceMs -int MS` | `350` | 静音多久算你说完一句 |
 | `… mediaResolution LOW\|MEDIUM\|HIGH` | `HIGH` | 发给模型的截图清晰度 |
 | `… logLevel off\|metrics\|debug` | `metrics` | 任务日志保存哪些内容 |
+| `… voiceReplies -bool YES` | 关 | 同时用语音播报回复（播报时麦克风静音） |
 | `… voiceProcessing -bool YES` | 关 | 系统回声消除（部分 Mac 上会导致无声） |
 
 脚本和测试可以使用 `opendive://` URL。由于任何网页或应用都能打开这些链接，默认情况下它们只能打开输入框

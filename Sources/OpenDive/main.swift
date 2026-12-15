@@ -24,6 +24,7 @@ import DiveKit
         agent.executor.input.onPointer = { [weak self] p in self?.companion.point(at: p) }
         // Stop reasons, verbatim.
         companion.onStop = { [weak self] in self?.confirm.finish(false); self?.agent.stop("Stop shortcut pressed") }
+        companion.onContinue = { [weak self] in self?.agent.resume() }
         companion.onClose = { [weak self] in self?.confirm.finish(false); self?.agent.stop("Stopped from composer") }
         agent.onPhase = { [weak self] phase in
             guard let self else { return }
@@ -57,7 +58,9 @@ import DiveKit
         switch phase {
         case .idle: break
         case .connecting: companion.status("Connecting…", working: true); companion.say(""); companion.thinking(true)
-        case .listening: companion.status("Listening", working: true); companion.thinking(false)
+        case .listening:
+            companion.speechEnded()
+            companion.status("Listening", working: true); companion.thinking(false)
         case .thinking: companion.status("Working", working: true); companion.thinking(true)
         case .acting(let line): companion.thinking(false); companion.status("Working", working: true); companion.acting(line)
         case .said(let text): companion.speak(text)   // transient, cumulative partial speech
@@ -65,7 +68,9 @@ import DiveKit
             // opendive://exec finishes with its line report; show the `done` text when it has one.
             let done = summary.split(separator: "\n").last { $0.hasPrefix("✓ done ") }
             companion.finish(done.map { String($0.dropFirst("✓ done ".count)) } ?? summary, error: false)
-        case .failed(let message): companion.finish(message, error: true)
+        case .failed(let message):
+            companion.canContinue = agent.canResume
+            companion.finish(message, error: true)
         }
     }
 
@@ -166,6 +171,7 @@ import DiveKit
     //   opendive://exec?lines=…   run command lines without a model
     //   opendive://steer?text=…   tell the running task something
     //   opendive://voice          start a voice session
+    //   opendive://resume         continue the last stopped task
     //   opendive://snapshot       debug screenshot including OpenDive's overlays
     //   opendive://composer       show / hide the composer
     //   opendive://stop
@@ -188,6 +194,7 @@ import DiveKit
         case "run": if let t = value("task") { agent.start(t) }
         case "exec": if let l = value("lines") { agent.exec(l) }
         case "voice": agent.startVoice()
+        case "resume": agent.resume()
         case "steer": if let t = value("text") { agent.steer(t) }
         case "snapshot": // debug: the screen including OpenDive's own overlays
             Task {

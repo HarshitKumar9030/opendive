@@ -218,7 +218,7 @@ public struct InputError: Error, CustomStringConvertible, Sendable {
                 down.remove(m.flag)
                 post(CGEvent(keyboardEventSource: source, virtualKey: m.code, keyDown: false), extraFlags: down)
             }
-            // Games animate between moves; give each repeated key time to land.
+            // Allow the focused app to process each repeat.
             if i < count - 1 { try? await Task.sleep(nanoseconds: 140_000_000) }
         }
         try? await Task.sleep(nanoseconds: 40_000_000)

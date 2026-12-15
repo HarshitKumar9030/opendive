@@ -1,8 +1,6 @@
 import AppKit
 
-/// Opens apps by name through LaunchServices — no Dock hunting.
-/// (The old OpenDive required a visible Dock icon under the point; that was the
-/// main reason "open Chrome" failed.)
+/// Resolves the requested application by name and opens it with LaunchServices.
 public enum AppLauncher {
     static let aliases: [String: String] = [
         "chrome": "com.google.Chrome", "googlechrome": "com.google.Chrome", "谷歌浏览器": "com.google.Chrome",
