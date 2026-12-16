@@ -1,20 +1,32 @@
 import Foundation
 
+/// Transport boundary for Live-compatible backends and deterministic replay.
+public protocol LiveTransport: AnyObject, Sendable {
+    var events: AsyncStream<GeminiLive.Event> { get }
+    func connect()
+    func close(_ reason: String?)
+    func sendFrame(_ jpeg: Data, text: String?, turnComplete: Bool)
+    func sendAudio(_ pcm: Data)
+    func sendText(_ text: String)
+    func respond(id: String, output: String, frame: Data?)
+}
+
 /// Gemini Live (BidiGenerateContent) client.
 ///
 /// gemini-4-live only answers in AUDIO (TEXT modality is rejected with close code 1007),
 /// so the agent acts through one function, `computer(commands)`, and reads the spoken
 /// words from outputAudioTranscription. Measured: first tool call ≈0.8 s after the frame.
-public final class GeminiLive: @unchecked Sendable {
+public final class GeminiLive: LiveTransport, @unchecked Sendable {
     public enum Event: Sendable {
         case ready
-        case toolCall(id: String, commands: String)
+        case toolCall(id: String, commands: String, observationID: String)
         case speech(String)
         /// Model voice: 16-bit mono PCM at 24 kHz.
         case audio(Data)
         /// What the user said (input transcription).
         case heard(String)
         /// The user started talking over the model: stop playback.
+        case cancelled([String])
         case interrupted
         case turnComplete
         case closed(String)
@@ -26,6 +38,7 @@ public final class GeminiLive: @unchecked Sendable {
     private let setup: [String: Any]
     private let lock = NSLock()
     private var closed = false
+    private var pendingAudio = 0
 
     public static let endpoint = URL(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")!
 
@@ -37,8 +50,9 @@ public final class GeminiLive: @unchecked Sendable {
         let tool: [String: Any] = [
             "name": "computer",
             "description": "Run OpenDive commands on the user's Mac, one command per line. Returns the result of every line; a fresh screenshot arrives right before the result.",
-            "parameters": ["type": "OBJECT", "required": ["commands"],
-                           "properties": ["commands": ["type": "STRING", "description": "Command lines separated by newlines."]]],
+            "parameters": ["type": "OBJECT", "required": ["commands", "observationID"],
+                           "properties": ["observationID": ["type": "STRING", "description": "Copy the observationID from the latest screenshot message."],
+                                          "commands": ["type": "STRING", "description": "Command lines separated by newlines."]]],
         ]
         setup = ["setup": [
             "model": model.hasPrefix("models/") ? model : "models/" + model,
@@ -94,7 +108,15 @@ public final class GeminiLive: @unchecked Sendable {
     }
     /// Microphone audio: 16-bit mono PCM at 16 kHz.
     public func sendAudio(_ pcm: Data) {
-        send(["realtimeInput": ["audio": ["mimeType": "audio/pcm;rate=16000", "data": pcm.base64EncodedString()]]])
+        // At 16 kHz mono Int16, 64 KB is two seconds of unsent microphone data.
+        let accepted = lock.withLock {
+            guard !closed, pendingAudio + pcm.count <= 64_000 else { return false }
+            pendingAudio += pcm.count
+            return true
+        }
+        guard accepted else { close("Microphone upload stalled. Reconnect to continue."); return }
+        send(["realtimeInput": ["audio": ["mimeType": "audio/pcm;rate=16000", "data": pcm.base64EncodedString()]]],
+             audioBytes: pcm.count)
     }
     public func sendText(_ text: String) {
         send(["realtimeInput": ["text": text]])
@@ -114,9 +136,10 @@ public final class GeminiLive: @unchecked Sendable {
         sendFrame(frame, text: output, turnComplete: true)
     }
 
-    private func send(_ object: [String: Any]) {
+    private func send(_ object: [String: Any], audioBytes: Int = 0) {
         guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
         socket.send(.data(data)) { [weak self] error in
+            if let self, audioBytes > 0 { self.lock.withLock { self.pendingAudio -= audioBytes } }
             if let error { self?.close("send failed: \(error.localizedDescription)") }
         }
     }
@@ -138,18 +161,46 @@ public final class GeminiLive: @unchecked Sendable {
         }
     }
 
-    private func handle(_ data: Data) {
+    func handle(_ data: Data) {
         guard let packet = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
         if packet["setupComplete"] != nil { continuation.yield(.ready) }
+        let content = packet["serverContent"] as? [String: Any]
+        if packet["toolCallCancellation"] != nil || content?["interrupted"] as? Bool == true {
+            if let cancellation = packet["toolCallCancellation"] as? [String: Any],
+               let ids = cancellation["ids"] as? [String], !ids.isEmpty {
+                continuation.yield(.cancelled(ids))
+            } else {
+                continuation.yield(.interrupted)
+            }
+            if let t = (content?["inputTranscription"] as? [String: Any])?["text"] as? String, !t.isEmpty {
+                continuation.yield(.heard(t))
+            }
+            return
+        }
         if let call = packet["toolCall"] as? [String: Any] {
-            for f in call["functionCalls"] as? [[String: Any]] ?? [] {
-                let args = f["args"] as? [String: Any] ?? [:]
-                continuation.yield(.toolCall(id: f["id"] as? String ?? UUID().uuidString,
-                                             commands: args["commands"] as? String ?? ""))
+            let calls = call["functionCalls"] as? [[String: Any]] ?? []
+            // The desktop is serial. Reject a parallel packet atomically before any input.
+            if calls.count > 1 {
+                let ids = calls.compactMap { $0["id"] as? String }
+                guard ids.count == calls.count, ids.allSatisfy({ !$0.isEmpty }) else { close("Invalid parallel calls"); return }
+                send(["toolResponse": ["functionResponses": ids.map {
+                    ["id": $0, "name": "computer", "response": ["output": "Nothing executed. Send one computer call at a time."]]
+                }]])
+                return
+            }
+            for f in calls {
+                guard f["name"] as? String == "computer",
+                      let id = f["id"] as? String, !id.isEmpty,
+                      let args = f["args"] as? [String: Any] else {
+                    close("Malformed computer call")
+                    return
+                }
+                continuation.yield(.toolCall(id: id,
+                                             commands: args["commands"] as? String ?? "",
+                                             observationID: args["observationID"] as? String ?? ""))
             }
         }
-        if let content = packet["serverContent"] as? [String: Any] {
-            if content["interrupted"] as? Bool == true { continuation.yield(.interrupted) }
+        if let content {
             for part in (content["modelTurn"] as? [String: Any])?["parts"] as? [[String: Any]] ?? [] {
                 if let inline = part["inlineData"] as? [String: Any], (inline["mimeType"] as? String ?? "").hasPrefix("audio/"),
                    let b64 = inline["data"] as? String, let pcm = Data(base64Encoded: b64) {

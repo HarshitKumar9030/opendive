@@ -8,8 +8,7 @@ import QuartzCore
 ///   • a compact light status pill under it ("Working ■"); ■ stops the task.
 ///   • a black caption bubble for what the model says and for the final result.
 ///
-/// None of the panels can become key or activate OpenDive; all of them ignore the mouse
-/// except the pill, and only while a task is running (for its stop button).
+/// None of the panels can become key or activate OpenDive; the close button remains available after stopping.
 @MainActor final class Companion {
     enum State: Equatable { case working(String), thinking(String), done, stopped, failed }
 
@@ -20,7 +19,22 @@ import QuartzCore
     var canContinue = false { didSet { pillView.canContinue = canContinue; refreshPill() } }
     /// × on the companion: "Stop and hide composer".
     var onClose: (() -> Void)?
+    var onMark: ((CompanionMark) -> Void)?
+    private var fadeGeneration = 0
+    private(set) lazy var closeButton = CircleButton(symbol: "xmark", diameter: 24) { [weak self] in self?.close() }
+    var isVisible: Bool { buddy.isVisible }
+    var canDismiss: Bool { closer.isVisible }
 
+    func close() {
+        guard isVisible else { return }
+        onClose?()
+        hide()
+    }
+
+    var separatePointer = false
+    private let cursor = OverlayPanel()
+    private let arrow = ActionPointerView()
+    func press(_ down: Bool) { arrow.pressed = down }
     private let buddy = OverlayPanel()
     private let pill = OverlayPanel()
     private let bubble = OverlayPanel()
@@ -41,12 +55,14 @@ import QuartzCore
 
     /// Stop reasons, shown verbatim.
     static let stopReasons: Set<String> = ["Escape pressed twice", "Stop shortcut pressed", "Stopped from the Dock",
-                                           "Stopped from composer", "Stopped from the menu", "Blocked or interrupted by user input."]
+                                           "Stopped from companion", "Stopped from composer", "Stopped from the menu", "Blocked or interrupted by user input."]
 
     /// Space kept around each drawn shape inside its panel, for shadows.
     static let margin: CGFloat = 14
 
     init() {
+        cursor.contentView = arrow
+        cursor.identifier = NSUserInterfaceItemIdentifier("OpenDiveActionPointer")
         buddy.contentView = buddyView
         // Drag the companion (and its pill/caption) out of the way.
         buddyView.onDrag = { [weak self] dx, dy in
@@ -59,8 +75,7 @@ import QuartzCore
         pillView.onStop = { [weak self] in self?.onStop?() }
         pillView.onContinue = { [weak self] in self?.onContinue?() }
         pillView.toolTip = "Command Shift Period to stop"
-        let x = CircleButton(symbol: "xmark", diameter: 24) { [weak self] in self?.onClose?(); self?.hide() }
-        x.toolTip = "Stop and hide composer"
+        let x = closeButton
         x.frame.origin = NSPoint(x: Self.margin / 2, y: Self.margin / 2)
         let host = NSView(frame: NSRect(x: 0, y: 0, width: 24 + Self.margin, height: 24 + Self.margin))
         host.addSubview(x)
@@ -75,9 +90,23 @@ import QuartzCore
     // MARK: public
 
     /// Moves the companion next to `quartz` (top-left origin global point), the agent's cursor.
+    private var envelope: CGFloat = 0
+    func meter(_ value: Float) {
+        guard isVisible, !finished, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let next = CGFloat(min(1, max(0, value)))
+        envelope += (next - envelope) * (next > envelope ? 0.55 : 0.18)
+        buddyView.alphaValue = 0.82 + 0.18 * envelope
+    }
+
     func point(at quartz: CGPoint) {
         guard let primary = NSScreen.screens.first else { return }
-        tip = CGPoint(x: quartz.x, y: primary.frame.maxY - quartz.y)
+        let p = CGPoint(x: quartz.x, y: primary.frame.maxY - quartz.y)
+        if separatePointer {
+            cursor.setFrame(ActionPointerView.frame(at: p), display: true)
+            if !cursor.isVisible { cursor.orderFrontRegardless() }
+            return
+        }
+        tip = p
         layout(); showAll()
     }
 
@@ -158,6 +187,7 @@ import QuartzCore
 
     /// Shows the final message (the full `done` summary or the reason it stopped), then fades out.
     func finish(_ text: String, error: Bool) {
+        envelope = 0; buddyView.alphaValue = 1
         speechTimer?.cancel(); speechTimer = nil
         finished = false
         if error {
@@ -174,11 +204,19 @@ import QuartzCore
 
     private func refreshPill() {
         pill.ignoresMouseEvents = !pillView.showsButton
-        pillView.toolTip = pillView.showsContinue ? "Continue" : "Command Shift Period to stop"
+        pillView.toolTip = pillView.showsContinue ? "Continue" : (pillView.showsStop ? "Command Shift Period to stop" : nil)
     }
 
     func hide() {
+        cursor.orderOut(nil)
         SystemCursor.hidden = false
+        fadeGeneration += 1
+        fade?.cancel(); fade = nil
+        speechTimer?.cancel(); speechTimer = nil
+        lastSpeech = ""; sayText = nil; captionView.text = ""
+        finished = true
+        buddyView.mark = .pointer
+        onMark?(.pointer)
         for p in [buddy, pill, bubble, closer] { p.orderOut(nil) }
         tip = nil
     }
@@ -189,17 +227,28 @@ import QuartzCore
         if case .working = new { finished = false }
         if case .thinking = new { finished = false }
         state = new
+        let mark: CompanionMark
+        switch new {
+        case .working("Listening"): mark = .listening
+        case .working, .thinking: mark = .pointer
+        case .done: mark = .complete
+        case .stopped: mark = .stopped
+        case .failed: mark = .failed
+        }
+        if buddyView.mark != mark { buddyView.mark = mark; onMark?(mark) }
+        closeButton.toolTip = busy ? "Stop and hide composer" : "Close"
+        closeButton.setAccessibilityLabel(closeButton.toolTip)
         pillView.state = new
         buddyView.busy = {
             switch new { case .working, .thinking: return true; default: return false }
         }()
         refreshPill()
-        // The companion sits on the agent's click point: draggable only while listening or finished,
-        // never while the agent may click through it.
-        buddy.ignoresMouseEvents = {
+        // The tile overlaps the click point only in system cursor mode.
+        buddy.ignoresMouseEvents = !separatePointer && {
             switch new { case .working(let t): return t != "Listening"; case .thinking: return true; default: return false }
         }()
-        SystemCursor.hidden = buddy.ignoresMouseEvents && buddy.isVisible
+        if mark != .pointer { cursor.orderOut(nil); press(false) }
+        SystemCursor.hidden = !separatePointer && buddy.ignoresMouseEvents && buddy.isVisible
         if tip == nil { restNearMouse() }
         layout(); showAll()
     }
@@ -215,14 +264,19 @@ import QuartzCore
     // MARK: layout
 
     private func restNearMouse() {
+        if separatePointer, let area = NSScreen.screens.first?.visibleFrame {
+            tip = CGPoint(x: area.midX - BuddyView.tipToCenter.x, y: area.maxY - 30)
+            return
+        }
         let m = NSEvent.mouseLocation
         tip = CGPoint(x: m.x, y: m.y)
     }
 
     private func showAll() {
+        fadeGeneration += 1
         if let fade { fade.cancel(); self.fade = nil }
         for p in [buddy, pill] { p.alphaValue = 1; p.orderFrontRegardless() }
-        if busy { closer.alphaValue = 1; closer.orderFrontRegardless() } else { closer.orderOut(nil) }
+        closer.alphaValue = 1; closer.orderFrontRegardless()
         if captionView.text.isEmpty {
             bubble.orderOut(nil)
         } else {
@@ -231,12 +285,13 @@ import QuartzCore
     }
 
     private func scheduleFade(after seconds: Double) {
+        let generation = fadeGeneration
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.5
                 for p in [self.buddy, self.pill, self.bubble, self.closer] { p.animator().alphaValue = 0 }
-            }, completionHandler: { Task { @MainActor in self.hide() } })
+            }, completionHandler: { Task { @MainActor in if self.fadeGeneration == generation { self.hide() } } })
         }
         fade = work
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
@@ -257,21 +312,35 @@ import QuartzCore
         buddy.setFrame(NSRect(x: c.x - side / 2, y: c.y - side / 2, width: side, height: side), display: false)
 
         let cs = NSSize(width: 24 + m, height: 24 + m)
-        // On the top tile's upper-left edge (the diamond has no corner there).
-        let edge = CGPoint(x: c.x - e * 0.3, y: c.y + e * BuddyView.squash * 0.2 + BuddyView.stack / 2 + 3)
-        closer.setFrame(NSRect(x: edge.x - cs.width / 2, y: edge.y - cs.height / 2,
+        // Keep the entire interactive close panel clear of the pointer even at screen edges.
+        let dx = cs.width / 2 + 12
+        let edge = CGPoint(x: tip.x + (tip.x + dx + cs.width / 2 <= v.maxX ? dx : -dx),
+                           y: c.y + e * BuddyView.squash * 0.2 + BuddyView.stack / 2 + 3)
+        closer.setFrame(NSRect(x: min(max(edge.x - cs.width / 2, v.minX), v.maxX - cs.width),
+                               y: min(max(edge.y - cs.height / 2, v.minY), v.maxY - cs.height),
                                width: cs.width, height: cs.height), display: false)
 
+        let pinned = !separatePointer && UserDefaults.standard.bool(forKey: "pinSessionPanel")
+        let follower = NSUserInterfaceItemIdentifier("OpenDiveFollower")
+        closer.identifier = separatePointer ? nil : follower
+        pill.identifier = separatePointer || pinned ? nil : follower
+        let panelFrame = pinned ? (NSScreen.screens.first?.visibleFrame ?? v).insetBy(dx: 12, dy: 12) : v
         let pillSize = pillView.intrinsicContentSize
         let capSize = captionView.text.isEmpty ? .zero
-            : captionView.fittingSize(maxWidth: min(620, v.width - 40), maxHeight: v.height * 0.4)
+            : captionView.fittingSize(maxWidth: min(620, panelFrame.width - 40), maxHeight: panelFrame.height * 0.4)
         let overlap: CGFloat = 6, gap: CGFloat = 26
         let below = c.y - e / 2 + overlap - pillSize.height - (capSize == .zero ? 0 : gap + capSize.height) >= v.minY
 
         func centred(_ w: CGFloat) -> CGFloat { min(max(c.x - w / 2, v.minX), v.maxX - w) }
-        let pf = NSRect(x: centred(pillSize.width),
+        var pf = NSRect(x: centred(pillSize.width),
                         y: below ? c.y - e / 2 + overlap - pillSize.height : c.y + e / 2 - overlap,
                         width: pillSize.width, height: pillSize.height)
+        if pinned {
+            pf.origin = CGPoint(x: panelFrame.midX - pf.width / 2, y: panelFrame.maxY - pf.height)
+        }
+        if !pinned && pf.insetBy(dx: -m, dy: -m).contains(tip) {
+            pf.origin.y = tip.y + m + 10
+        }
         pill.setFrame(pf.insetBy(dx: -m, dy: -m), display: false)
 
         guard capSize != .zero else { return }
@@ -280,7 +349,40 @@ import QuartzCore
                         y: below ? pf.minY - gap - capSize.height : pf.maxY + gap,
                         width: capSize.width, height: capSize.height)
         cf.origin.y = min(max(cf.origin.y, v.minY), v.maxY - cf.height)
+        if pinned {
+            cf.origin = CGPoint(x: panelFrame.midX - cf.width / 2, y: max(panelFrame.minY, pf.minY - gap - cf.height))
+        }
         bubble.setFrame(cf.insetBy(dx: -m, dy: -m), display: true)
+    }
+}
+
+/// A pass-through window with its hotspot fixed independently of the session controls.
+final class ActionPointerView: NSView {
+    static func frame(at tip: CGPoint) -> CGRect {
+        CGRect(x: tip.x - 18, y: tip.y - 38, width: 56, height: 56)
+    }
+    var pressed = false { didSet { needsDisplay = true } }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.translateBy(x: 18, y: 38)
+        if pressed {
+            ctx.setFillColor(NSColor.systemCyan.withAlphaComponent(0.3).cgColor)
+            ctx.fillEllipse(in: CGRect(x: -14, y: -14, width: 28, height: 28))
+            ctx.setStrokeColor(NSColor.systemBlue.cgColor)
+            ctx.setLineWidth(2)
+            ctx.strokeEllipse(in: CGRect(x: -14, y: -14, width: 28, height: 28))
+        }
+        let path = BuddyView.pointerPath(size: pressed ? 21 : 26)
+        ctx.setShadow(offset: CGSize(width: 0, height: -1), blur: 3, color: NSColor.black.withAlphaComponent(0.55).cgColor)
+        ctx.addPath(path)
+        ctx.setLineJoin(.round)
+        ctx.setLineWidth(3)
+        ctx.setStrokeColor(NSColor.white.cgColor)
+        ctx.setFillColor(NSColor.systemBlue.cgColor)
+        ctx.drawPath(using: .fillStroke)
+        ctx.addPath(path)
+        ctx.clip()
+        NSGradient(starting: .systemCyan, ending: .systemBlue)?.draw(from: .zero, to: CGPoint(x: 13, y: -15), options: [.drawsAfterEndingLocation])
     }
 }
 
@@ -338,6 +440,17 @@ final class BuddyView: NSView {
     private let pointer = CAGradientLayer()
     private let pointerMask = CAShapeLayer()
     private let pointerShadow = CAShapeLayer()
+    private let glyph = NSImageView()
+    var mark: CompanionMark = .pointer {
+        didSet {
+            pointer.isHidden = mark != .pointer
+            pointerShadow.isHidden = mark != .pointer
+            glyph.image = mark.glyph(size: mark == .stopped ? 15 : 19)
+            glyph.contentTintColor = NSColor.rgb(8, 45, 100)
+            glyph.image?.isTemplate = true
+            needsLayout = true
+        }
+    }
 
     var onDrag: ((CGFloat, CGFloat) -> Void)?
 
@@ -361,6 +474,8 @@ final class BuddyView: NSView {
         wantsLayer = true
         layer?.masksToBounds = false
         build()
+        glyph.imageScaling = .scaleProportionallyUpOrDown
+        addSubview(glyph)
         updateMotion()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -414,6 +529,7 @@ final class BuddyView: NSView {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         float.frame = bounds; top.frame = bounds
         let (upper, lower) = boxes()
+        glyph.frame = CGRect(x: upper.midX - 13, y: upper.midY - 12, width: 26, height: 24)
         let upperPath = Self.tilePath(in: upper), lowerPath = Self.tilePath(in: lower)
         glow.path = lowerPath
         for l in [base, face, sheen, pointer] as [CALayer] { l.frame = bounds }
@@ -481,7 +597,7 @@ final class BuddyView: NSView {
         breathe.autoreverses = true; breathe.repeatCount = .infinity
         breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         glow.add(breathe, forKey: "breathe")
-        guard busy else { return }
+        guard busy, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         // Working: the top tile floats a little above the base, and its light shifts.
         let lift = CABasicAnimation(keyPath: "transform.translation.y")
         lift.fromValue = 0; lift.toValue = 2.5

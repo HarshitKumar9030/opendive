@@ -115,6 +115,8 @@ final class GrammarTests: XCTestCase {
 
     func testConfirmInkDisplay() {
         XCTAssertEqual(ok("confirm 3000 500,600 Send the email?"), .confirm(ms: 3000, x: 500, y: 600, text: "Send the email?"))
+        XCTAssertEqual(ok("confirm 15000 500 500 send email"), .confirm(ms: 15000, x: 500, y: 500, text: "send email"))
+        XCTAssertTrue(bad("confirm 15000 500 1001 send email"))
         XCTAssertTrue(bad("confirm 50 500,600 too short"))
         XCTAssertEqual(ok("rect 100,100 200,200 blue id box"), .ink(Ink(shape: .rect(x1: 100, y1: 100, x2: 200, y2: 200), color: "blue", id: "box")))
         XCTAssertEqual(ok("circle 500,500,40"), .ink(Ink(shape: .circle(cx: 500, cy: 500, r: 40))))

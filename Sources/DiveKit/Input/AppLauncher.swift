@@ -46,9 +46,10 @@ public enum AppLauncher {
         config.activates = true
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
         for _ in 0..<60 {
+            try Task.checkCancellation()
             if let id, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == id {
                 // A just-launched app may still be opening its first window.
-                try? await Task.sleep(nanoseconds: 300_000_000)
+                try await Task.sleep(nanoseconds: 300_000_000)
                 return "\(name) is frontmost"
             }
             if let id { NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.activate() }

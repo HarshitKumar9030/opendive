@@ -8,8 +8,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 BUNDLE_ID="${OPENDIVE_BUNDLE_ID:-io.opendive.agent}"
-IDENTITY="${OPENDIVE_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ {print $2; exit}')}"
-IDENTITY="${IDENTITY:--}"   # fall back to ad-hoc (grants will not survive rebuilds)
+# Use fingerprints to disambiguate renewed certificates with the same name.
+# Only retry another certificate for the same identity, never another team.
+IDENTITIES="${OPENDIVE_SIGN_IDENTITY:-$(security find-identity -v -p codesigning |
+  awk -F'"' '/Apple Development/ {if (!name) name=$2; if ($2==name) {split($1,a," "); print a[2]}}')}"
+IDENTITIES="${IDENTITIES:--}"
 
 # Fail loudly: never package a stale binary left over from an earlier successful build.
 if ! LOG=$(swift build -c release --product OpenDive 2>&1); then
@@ -27,6 +30,7 @@ APP=build/OpenDive.app; C=$APP/Contents
 rm -rf "$APP"; mkdir -p "$C/MacOS" "$C/Resources"
 cp "$BIN" "$C/MacOS/OpenDive"
 cp Resources/OpenDiveMark.png Resources/OpenDiveIcon.png "$C/Resources/"
+cp -R Resources/Onboarding "$C/Resources/"
 if [ ! -f build/OpenDive.icns ] || [ Resources/OpenDiveIcon.png -nt build/OpenDive.icns ]; then
   rm -rf build/icon.iconset; mkdir -p build/icon.iconset
   for s in 16 32 128 256 512; do
@@ -57,10 +61,24 @@ cat > "$C/Info.plist" <<PLIST
   </dict></array>
 </dict></plist>
 PLIST
-codesign --force --sign "$IDENTITY" --timestamp=none --identifier "$BUNDLE_ID" "$APP"
-codesign --verify --strict "$APP"
+SIGNED=false
+while IFS= read -r IDENTITY; do
+  if LOG=$( { codesign --force --sign "$IDENTITY" --timestamp=none --identifier "$BUNDLE_ID" "$APP" &&
+               codesign --verify --strict "$APP"; } 2>&1); then
+    SIGNED=true
+    break
+  fi
+  echo "$LOG" >&2
+  [[ "$LOG" == *CSSMERR_TP_CERT_REVOKED* ]] || exit 1
+done <<< "$IDENTITIES"
+$SIGNED || exit 1
 LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 $LSREG -f "$APP"
-echo "Built $APP (signed: ${IDENTITY%% (*})"
+if [ "$IDENTITY" = "-" ]; then
+  echo "Built $APP (ad-hoc signature, permissions may reset after rebuilding)"
+else
+  SIGNER=$(codesign -dv --verbose=2 "$APP" 2>&1 | awk -F= '/^Authority=/ && !found {print $2; found=1}')
+  echo "Built $APP (signed: ${SIGNER:-$IDENTITY})"
+fi
 [ "${1:-}" = "--run" ] && open "$APP"
 true

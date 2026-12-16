@@ -8,7 +8,9 @@ import AppKit
         override var canBecomeKey: Bool { true }
     }
 
+    var canSubmit: () -> Bool = { true }
     var onSubmit: ((String) -> Void)?
+    var onClose: (() -> Void)?
     /// Mic button: start or end a voice conversation.
     var onVoice: (() -> Void)?
     /// A voice session is open: the placeholder becomes "Talk or type" and the mic fills.
@@ -23,7 +25,16 @@ import AppKit
     }
     private var mic = NSButton()
     /// Placeholder switches while a task runs (typing then steers it).
-    var running = false
+    var running = false {
+        didSet {
+            closeButton.toolTip = running ? "Stop and hide composer" : "Close composer"
+            closeButton.setAccessibilityLabel(closeButton.toolTip)
+        }
+    }
+    private lazy var closeButton = CircleButton(symbol: "xmark", diameter: 28) { [weak self] in
+        guard let self else { return }
+        if let onClose { onClose() } else { dismiss() }
+    }
 
     private let panel = KeyPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     private let field = NSTextField()
@@ -195,10 +206,10 @@ import AppKit
         glass.addSubview(mic)
 
         // Dismiss × on the top-left corner, overlapping the capsule edge.
-        let close = CircleButton(symbol: "xmark", diameter: 28) { [weak self] in self?.dismiss() }
+        let close = closeButton
         close.frame.origin = NSPoint(x: i - 10, y: i + Self.capsule.height - 18)
         close.autoresizingMask = [.maxXMargin, .minYMargin]
-        close.toolTip = "Stop and hide composer"
+        close.toolTip = "Close composer"
         root.addSubview(close)
 
         // Size the panel BEFORE installing the content: a 0×0 panel would autoresize the
@@ -228,7 +239,6 @@ import AppKit
     }
 
     @objc private func dictate() {
-        if !voice { flyToPointer() }
         onVoice?()
     }
 
@@ -238,7 +248,7 @@ import AppKit
         switch selector {
         case #selector(NSResponder.insertNewline(_:)):
             let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return true }
+            guard !text.isEmpty, canSubmit() else { return true }
             history.removeAll { $0 == text }
             history.append(text)
             if history.count > 50 { history.removeFirst(history.count - 50) }
@@ -283,6 +293,9 @@ final class CircleButton: NSView {
         wantsLayer = true
         layer?.shadowColor = NSColor.black.cgColor
         layer?.shadowOpacity = 0.18; layer?.shadowRadius = 5; layer?.shadowOffset = CGSize(width: 0, height: -1)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("Close")
         image.frame = bounds
         image.imageScaling = .scaleNone
         addSubview(image)
@@ -297,6 +310,10 @@ final class CircleButton: NSView {
         NSColor.black.withAlphaComponent(0.1).setStroke(); p.lineWidth = 0.5; p.stroke()
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        bounds.contains(convert(point, from: superview)) ? self : nil
+    }
+    override func accessibilityPerformPress() -> Bool { action(); return true }
     override func mouseEntered(with event: NSEvent) { hover = true }
     override func mouseExited(with event: NSEvent) { hover = false }
     override func mouseDown(with event: NSEvent) {}

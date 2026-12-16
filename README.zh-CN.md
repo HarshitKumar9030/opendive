@@ -27,8 +27,8 @@ OpenDive 是一款受 OpenAI Skydive 启发的开源 macOS 桌面智能体。当
 - **文字任务。** ⌥⌘Space 打开输入框，输入任务；任务运行中再输入的内容会实时调整它（「换另一个窗口」）。
 - **可见的伴随光标。** 一块带 OpenDive 箭头的玻璃小方块跟随智能体的指针，下面是状态胶囊
   （Connecting…、Working、Listening、Completed）和显示模型说话内容的黑色字幕。
-- **你始终可以接管。** 移动鼠标或打字会推迟它的下一步操作；连按两次 Esc、⌘⇧.、胶囊里的 ■ 或 × 都能停止它。
-  有风险的步骤可以先显示一个可取消的倒计时（`confirm`）。
+- **你始终可以接管。** 移动鼠标或打字会推迟它的下一步操作；连按两次 Esc、按 ⌘⇧. 或点击 ■ 停止任务。停止后可点 ▶ 继续（如可用），或点 × 关闭浮窗。运行时点 × 会同时停止并隐藏。Session 菜单也提供这两种操作。
+  菜单栏停止按钮显示屏幕和麦克风使用状态。模型请求确认（`confirm`）时需主动批准，超时取消。
 
 ## 环境要求
 
@@ -84,7 +84,7 @@ click [left|right|middle] [N] · click X,Y [BUTTON] [N] · doubleclick X,Y · ri
 drag X1,Y1 X2,Y2 · hold KEY|left|right|middle · release
 scroll X,Y up|down|left|right [N] · scroll DY[,DX]
 type TEXT · press cmd+l [N] · wait MS · display ID
-confirm MS X,Y TEXT                      危险步骤前显示可取消的倒计时
+confirm MS X,Y TEXT                      批准紧随其后的同坐标单击或单次按键，超时取消
 rect|line|arrow X1,Y1 X2,Y2 [COLOR] [id NAME] · circle CX,CY,R · label X,Y [COLOR] : TEXT · clear [NAME]
 say TEXT · done TEXT
 ```
@@ -93,13 +93,21 @@ say TEXT · done TEXT
 
 ## 隐私：哪些数据会离开你的 Mac
 
-- **发送给 Gemini Live（Google）：** 任务开始时和每批指令执行后，指针所在显示器的截图；你的任务文字；
+- **发送给 Gemini Live（Google）：** 任务开始时和每批指令执行后，指针所在显示器或模型指定预览的显示器截图；你的任务文字；
   语音模式下的麦克风音频。
 - **只留在本机：** `~/Library/Logs/OpenDive/` 中的任务日志。
   默认只记录耗时、指令类型和错误，不保存截图和文字内容。`defaults write io.opendive.agent logLevel debug`
   会额外保存模型看到的每张截图和完整文字（便于调试）；设为 `off` 则什么都不写。
 
-开始任务前，请把私密窗口移出屏幕。
+开启 **Share Starting Display Only** 可把截图限制在任务开始时指针所在的显示器。更改选项会停止当前任务。这只限制截图范围，不隔离键盘焦点或单个窗口。
+
+开始任务前，请隐藏所有显示器上的私密窗口。display 预览其他屏幕时不会移动指针，但仍会发送截图。Return 和 Enter 即使只用于换行，也需要单独批准。每条 type 指令只能输入一行，url 仅适用于已识别的浏览器。OpenDive 会在本机检查部分常见中英文按钮和 Command 快捷键。自绘控件和其他操作仍可能漏检，涉及敏感操作时请留意执行过程。
+
+授权前可以先试用离线演示。任务运行时，点击菜单栏的 **Screen** 或 **Screen + Mic** 即可停止。若本地历史仍保留中断任务的原文，可用 **Review Interrupted Request…** 找回并编辑。再次提交前请核对哪些操作已经完成。旧的批准不会复用。
+
+开启 **Share Starting App Only** 后，OpenDive 把焦点交回上一个应用，使用 ScreenCaptureKit 仅采集该进程的窗口。该进程的其他可见窗口也可能被采集。切换应用可能停止任务。该选项限制截图，不提供系统级输入隔离。可与单屏选项组合使用。调试日志启用时菜单栏显示 REC。
+
+**Pin Session Panel** 将状态和字幕固定在主屏顶部，操作光标仍跟随目标。审批后如果连接中断，请先核实上一次操作的实际结果，避免再次提交。控件标签和局部画面比对都有误判可能，请保留人工监督。
 
 ## 配置
 
@@ -111,7 +119,7 @@ say TEXT · done TEXT
 | `… mediaResolution LOW\|MEDIUM\|HIGH` | `HIGH` | 发给模型的截图清晰度 |
 | `… logLevel off\|metrics\|debug` | `metrics` | 任务日志保存哪些内容 |
 | `… voiceReplies -bool YES` | 关 | 同时用语音播报回复（播报时麦克风静音） |
-| `… voiceProcessing -bool YES` | 关 | 系统回声消除（部分 Mac 上会导致无声） |
+| `… voiceProcessing -bool YES` | 关 | 系统回声消除，开启语音播报时自动尝试启用（部分 Mac 上会导致无声） |
 
 脚本和测试可以使用 `opendive://` URL。由于任何网页或应用都能打开这些链接，默认情况下它们只能打开输入框
 （`run` 只会把任务填进去，仍需你自己按回车）或停止任务。要启用下面这些入口，需要在你自己的 Mac 上明确开启：
@@ -136,14 +144,9 @@ open -g "opendive://stop"
 | `Sources/DiveKit/Agent` | 智能体循环、执行器、任务日志 |
 | `Sources/OpenDive` | 应用本身：输入框、伴随光标、字幕、标注、菜单、URL scheme |
 
-## 路线图
+## 模型连接
 
-Agora 集成还在规划中，运行当前原型无需 Agora 账号。
-
-- [ ] **Agora Voice Agent** — 接入 Agora Agent SDK，让你可以用语音打断任务、纠正操作目标，并在同一次对话中继续。
-- [ ] **Agora RTC** — 通过 RTC 传输实时音频，并评估屏幕共享能否减少两次截图之间漏掉的界面变化。鼠标和键盘操作仍由 Mac 本地执行。
-- [ ] **响应速度对比** — 在同一台 Mac、同一网络下执行相同任务，对比直连 Gemini Live 和接入 Agora 后的表现。
-  测量从说完指令到首次可见操作的时间，以及从喊停到最后一次鼠标或键盘输入的时间。
+OpenDive 的语音、文字、截图和工具调用统一直连 Gemini Live。桌面操作由 Mac 本地执行。
 
 ## 相关链接
 

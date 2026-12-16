@@ -28,12 +28,13 @@ while it works.
   Replies appear as captions by default. Turn on `voiceReplies` for spoken replies.
 - **Typed tasks.** ⌥⌘Space opens the composer. Type a task; while it runs, anything you type
   steers it ("use the other window").
-- **A visible companion.** A small glass tile with the OpenDive arrow sits on the agent's pointer,
-  with a status pill (Connecting…, Working, Listening, Completed) and a black caption for what
-  the model says.
-- **You stay in control.** Moving the mouse or typing pauses the agent's next action; pressing
-  Esc twice, ⌘⇧., the ■ in the pill or the × stops it. Risky steps can be shown as a countdown you
-  can cancel (`confirm`).
+- **Separate pointer by default.** A blue arrow follows the agent while the Mac pointer stays available.
+  The session controls stay in place. Drag them away from a target if needed.
+  Virtual input is limited to visible windows of the frontmost app. It uses an undocumented macOS
+  event field and window-location function. Apps that poll the hardware cursor may ignore these events.
+  Select **System Cursor Takeover** between tasks for those apps. OpenDive never switches automatically.
+- **You stay in control.** Moving the mouse interrupts an active virtual batch except during approval.
+  Press Esc twice, ⌘⇧. or ■ to stop. Use ▶ to continue when available, or × to dismiss the result. During a task, × stops it and hides the overlays. The Session menu offers both actions. The menu bar stop button shows Screen or Screen + Mic. A requested review (`confirm`) requires approval before its timer expires.
 
 ## Requirements
 
@@ -96,7 +97,7 @@ click [left|right|middle] [N] · click X,Y [BUTTON] [N] · doubleclick X,Y · ri
 drag X1,Y1 X2,Y2 · hold KEY|left|right|middle · release
 scroll X,Y up|down|left|right [N] · scroll DY[,DX]
 type TEXT · press cmd+l [N] · wait MS · display ID
-confirm MS X,Y TEXT                      countdown the user can cancel before a risky step
+confirm MS X,Y TEXT                      approve the next matching click or single press before timeout
 rect|line|arrow X1,Y1 X2,Y2 [COLOR] [id NAME] · circle CX,CY,R · label X,Y [COLOR] : TEXT · clear [NAME]
 say TEXT · done TEXT
 ```
@@ -106,14 +107,22 @@ screenshots.
 
 ## Privacy: what leaves your Mac
 
-- **To Gemini Live (Google):** a screenshot of the display under the pointer at the start of a
+- **To Gemini Live (Google):** a screenshot of the display under the pointer or the display explicitly previewed by the model at the start of a
   task and after every batch of commands, the text of your task, and, in voice mode, your
   microphone audio.
 - **Stays on your Mac:** the task logs in `~/Library/Logs/OpenDive/`. By default they hold only timings, command verbs and
   errors, with no screenshots or text. `defaults write io.opendive.agent logLevel debug` also keeps
   every screenshot the model saw and the full text (useful for debugging); `off` writes nothing.
 
-Move private windows out of view before starting a task.
+Enable **Share Starting Display Only** to restrict screenshots to the display under the pointer at task start. Changing this setting stops a running task. This does not isolate keyboard focus or individual windows.
+
+Move private windows out of view on all displays before starting a task. The display command previews another screen without moving the pointer. A preview still sends a screenshot. Return and Enter require explicit approval, even for ordinary line breaks. Send one line per type command. The url command is limited to recognized browsers. OpenDive checks common English and Chinese button labels and certain Command shortcuts locally. Custom controls and other actions can still escape detection. Supervise sensitive tasks.
+
+Try the offline demo before granting permissions. During a task, click **Screen** or **Screen + Mic** in the menu bar to stop. **Review Interrupted Request…** lets you edit the original text if it is still in local history. Check what already happened before submitting it again. Approvals never carry over.
+
+**Share Starting App Only** restores focus to the previous app and filters ScreenCaptureKit images to that process. Other visible windows from the same process may appear. Switching apps may stop the task. This limits capture and does not sandbox system input. Combine it with the display option as needed. REC indicates debug logging.
+
+In takeover mode, **Pin Session Panel** keeps status and captions at the top of the primary display while the pointer follows actions. After a disconnect during an approved action, check the result before submitting again. Label checks and local image comparisons are heuristic. Supervise desktop actions.
 
 ## Configuration
 
@@ -125,7 +134,7 @@ Move private windows out of view before starting a task.
 | `… mediaResolution LOW\|MEDIUM\|HIGH` | `HIGH` | Screenshot detail sent to the model |
 | `… logLevel off\|metrics\|debug` | `metrics` | What task logs keep |
 | `… voiceReplies -bool YES` | off | Also speak replies aloud (the mic is muted while it talks) |
-| `… voiceProcessing -bool YES` | off | System echo cancellation (silent on some Macs) |
+| `… voiceProcessing -bool YES` | off | Echo cancellation, requested automatically with voice replies (silent on some Macs) |
 
 Scripting and tests use the `opendive://` URL scheme. Because any web page or app can open these
 URLs, by default they can only show the composer (`run` fills in the task; you still press Return)
@@ -151,17 +160,9 @@ open -g "opendive://stop"
 | `Sources/DiveKit/Agent` | Agent loop, executor, task log |
 | `Sources/OpenDive` | The app: composer, companion, captions, drawings, menus, URL scheme |
 
-## Roadmap
+## Model connection
 
-Agora integration is planned. You can run the current prototype without an Agora account.
-
-- [ ] **Agora Voice Agent** — Integrate the Agora Agent SDK so you can interrupt a task by
-  voice, correct the target and continue in the same conversation.
-- [ ] **Agora RTC** — Carry live audio over RTC and evaluate screen sharing for tasks where
-  the interface changes between screenshots. Keep mouse and keyboard control on the Mac.
-- [ ] **Measure responsiveness** — Compare both setups on the same Mac, network and tasks.
-  Measure time from the end of a request to the first visible action, and from “stop” to
-  the last input event.
+OpenDive connects directly to Gemini Live for voice, text, screenshots and tool calls. Desktop actions run locally on your Mac.
 
 ## Related links
 
