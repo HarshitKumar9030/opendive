@@ -87,7 +87,7 @@ public struct InputError: LocalizedError, CustomStringConvertible, Sendable {
         guard separatePointer else { return nil }
         guard let hit = ReviewTarget.windowAt(p), hit.pid == frontPID(),
               restrictedPID == nil || restrictedPID == hit.pid else {
-            throw InputError("Separate pointer requires a visible foreground window. Focus the target app first.")
+            throw InputError("Separate pointer blocked outside a visible foreground window. Do not retry. If allowed, use open APP for the requested app and inspect again. Otherwise ask the user to focus it.")
         }
         return PointerDestination(pid: hit.pid, window: hit.window, bounds: hit.bounds)
     }
@@ -155,8 +155,21 @@ public struct InputError: LocalizedError, CustomStringConvertible, Sendable {
     }
 
     public func move(to target: CGPoint, speed: Command.Speed? = nil) async throws {
-        let start = pointer
+        try await move(to: target, speed: speed, verify: nil)
+    }
+
+    // Resolve the foreground window before spending time on another screenshot.
+    // The movement loop rechecks it before posting the actual pointer event.
+    func approachClick(at point: CGPoint, verify: @escaping () async throws -> Void) async throws {
+        let speed: Command.Speed? = separatePointer && !holdsAnything ? .fast : nil
+        try await move(to: point, speed: speed, verify: verify)
+    }
+
+    private func move(to target: CGPoint, speed: Command.Speed?, verify: (() async throws -> Void)?) async throws {
         let expected = heldButtons.isEmpty ? try destination(at: target) : nil
+        try await verify?()
+        try Task.checkCancellation()
+        let start = pointer
         let distance = hypot(target.x - start.x, target.y - start.y)
         let reduced = separatePointer && heldButtons.isEmpty && NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let duration = Self.duration(distance: distance, speed: reduced ? .fast : speed ?? defaultSpeed)
