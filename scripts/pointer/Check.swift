@@ -41,7 +41,7 @@ import AppKit
             precondition(samples == 0, "Moved before verification")
             verified = true
         }
-        precondition(verified && samples == 1 && driver.pointer == a)
+        precondition(verified && samples >= 1 && driver.pointer == a)
         try await Task.sleep(for: .milliseconds(70))
         try await driver.click(count: 2)
         try await driver.click(b, button: .right)

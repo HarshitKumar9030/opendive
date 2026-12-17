@@ -87,7 +87,7 @@ public struct InputError: LocalizedError, CustomStringConvertible, Sendable {
         guard separatePointer else { return nil }
         guard let hit = ReviewTarget.windowAt(p), hit.pid == frontPID(),
               restrictedPID == nil || restrictedPID == hit.pid else {
-            throw InputError("Separate pointer blocked outside a visible foreground window. Do not retry. If allowed, use open APP for the requested app and inspect again. Otherwise ask the user to focus it.")
+            throw InputError("Separate pointer requires a visible foreground window. Focus the target app first.")
         }
         return PointerDestination(pid: hit.pid, window: hit.window, bounds: hit.bounds)
     }
@@ -161,8 +161,7 @@ public struct InputError: LocalizedError, CustomStringConvertible, Sendable {
     // Resolve the foreground window before spending time on another screenshot.
     // The movement loop rechecks it before posting the actual pointer event.
     func approachClick(at point: CGPoint, verify: @escaping () async throws -> Void) async throws {
-        let speed: Command.Speed? = separatePointer && !holdsAnything ? .fast : nil
-        try await move(to: point, speed: speed, verify: verify)
+        try await move(to: point, speed: nil, verify: verify)
     }
 
     private func move(to target: CGPoint, speed: Command.Speed?, verify: (() async throws -> Void)?) async throws {

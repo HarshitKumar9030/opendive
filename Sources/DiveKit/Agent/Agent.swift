@@ -135,11 +135,8 @@ import AppKit
           Check the new screenshot for the expected result before proceeding.
         - Close cookie or consent banners by choosing the most privacy-preserving option.
         - Never type passwords, buy things, or send messages unless the user explicitly asked.
-        - For desktop tasks call computer immediately without narration, including the first step.
-          Use click X,Y directly unless hover is needed. The tool already waits for visual stability.
-          Batch independent commands only when the screenshot supports every action.
-        - Follow the latest request exactly. For step-by-step directions perform only the requested
-          actions once, check the result, then call done and wait for the next instruction.
+        - Speed matters most. Between steps do NOT speak at all: call computer immediately. Speech before a
+          tool call delays the action by seconds. Speak only once at the start (a few words) and at the end.
         - When the task is complete call computer with done TEXT,
           where TEXT is the result in the user's language.
         - A command that ran may have missed its target. Verify the requested outcome on screen.
@@ -149,9 +146,7 @@ import AppKit
           action of the batch. Only one approval per batch. Explicit approval is required. Cancellation or
           timeout means denied. Never retry a denied action without a new user request.
         - Type one line at a time. Return and Enter always require confirm followed by one press.
-          With a separate pointer you cannot click background windows or the Dock. When the request permits,
-          use open APP to activate the requested app, then inspect the new screenshot. With the system
-          cursor activate via a safe blank area and inspect again before requesting confirmation.
+          Activate a background window via a safe blank area and inspect it again before requesting confirmation.
         - Use display ID alone to preview another screen. Keyboard focus stays with the original window.
           Click a target on the previewed screen and inspect the next screenshot before typing.
         - Drawings (rect, circle, arrow, line, label) appear only to the user, never in your screenshots.
@@ -159,7 +154,7 @@ import AppKit
         - Held keys or buttons stay held across batches until release. Always release after hold.
         - If the user says something while you work, it arrives as "The user says: …". Follow it.
         - Voice sessions: the user talks to you. Answer in one or two short sentences in their language (shown to them as a caption).
-          When they ask you to do something on the Mac, call computer right away.
+          When they ask you to do something on the Mac, call computer right away (you may say a few words first).
           After done, the session stays open: wait for the next request.
         - Interpret spoken requests in the context of the current screen. Ask for clarification
           if the intended action or target is ambiguous.
@@ -174,7 +169,9 @@ import AppKit
             // A failed command can have partial effects. Keep its grace period.
             if batch.failed { try? await Task.sleep(nanoseconds: 40_000_000) }
             guard !Task.isCancelled else { return nil }
-            return await capture()
+            guard let frame = await capture() else { return nil }
+            await frame.prepareJPEG()
+            return Task.isCancelled ? nil : frame
         }
         let now = ProcessInfo.processInfo.systemUptime
         let remaining = batch.failed ? 0.12 : 0.12 - (now - (batch.lastActionAt ?? now))
@@ -183,18 +180,15 @@ import AppKit
         let deadline = Date().addingTimeInterval(max(0, settings.settle - 0.12))
         let region = focus.map { FrameDiff.region(around: $0.x, $0.y, radius: 350) } ?? CGRect(x: 0, y: 0, width: 1000, height: 1000)
         while Date() < deadline {
-            // Samples are taken 90 ms apart, counted from the previous capture, so the time
-            // spent capturing is not added on top of the interval.
-            let wait = 0.09 - (ProcessInfo.processInfo.systemUptime - last.capturedAt)
-            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9)) }
+            // capturedAt precedes the capture request. A slow request cannot count as stable pixels.
+            try? await Task.sleep(nanoseconds: 90_000_000)
             guard !Task.isCancelled, let next = await capture() else { return nil }
             let change = FrameDiff.change(last, next, region: region) ?? .infinity
             last = next
             if change < 0.6 { break }
         }
         // This frame goes to the model next: encode it off the main actor.
-        let final = last
-        await Task.detached(priority: .userInitiated) { _ = final.jpeg }.value
+        await last.prepareJPEG()
         return Task.isCancelled ? nil : last
     }
 
@@ -299,6 +293,10 @@ import AppKit
                 let screen = executor.sharedDisplay ?? executor.sharedApp.map { ScreenCapture.visibleDisplay(for: $0.processIdentifier, preferred: pointer) } ?? pointer
                 let frame = try await ScreenCapture.capture(display: screen, application: executor.sharedApp?.processIdentifier)
                 guard isCurrent(gen), !Task.isCancelled else { return }
+                if log.level == .debug {
+                    await frame.prepareJPEG()
+                    guard isCurrent(gen), !Task.isCancelled else { return }
+                }
                 log.frame(0, frame)
                 let batch = await executor.run(lines.components(separatedBy: .newlines), on: frame, step: 1)
                 guard isCurrent(gen), !Task.isCancelled else { return }
@@ -309,14 +307,19 @@ import AppKit
                     guard isCurrent(gen), !Task.isCancelled else { return }
                     let after = try? await ScreenCapture.capture(display: frame.displayID, application: executor.sharedApp?.processIdentifier)
                     guard isCurrent(gen), !Task.isCancelled else { return }
-                    if let after { log.frame(1, after) }
+                    if let after {
+                        await after.prepareJPEG()
+                        guard isCurrent(gen), !Task.isCancelled else { return }
+                        log.frame(1, after)
+                    }
                 }
                 if executor.pendingOutcome {
                     emit(gen, .failed("Approved command dispatched. Check its result before starting another task."))
                 } else {
                     emit(gen, batch.failed ? .failed(batch.report) : .finished(batch.report))
                 }
-            } catch { log.event("fail", ["message": error.localizedDescription]); emit(gen, .failed(error.localizedDescription)) }
+            } catch is CancellationError { return }
+            catch { log.event("fail", ["message": error.localizedDescription]); emit(gen, .failed(error.localizedDescription)) }
         }
     }
 
@@ -441,7 +444,7 @@ import AppKit
 
         // The screenshot follows the display under the pointer.
         var displayNote = ""
-        func capture() async -> Frame? {
+        func capture(prepare: Bool = true) async -> Frame? {
             guard isCurrent(gen), !Task.isCancelled else { return nil }
             let pointer = ScreenCapture.displayUnderPointer()
             if let sharedDisplay, pointer != sharedDisplay {
@@ -459,6 +462,7 @@ import AppKit
             do {
                 if pinned?.isTerminated == true { throw ScreenError.capture("Shared app closed.") }
                 let f = try await captureFrame(display, pinned?.processIdentifier)
+                if prepare || log.level == .debug { await f.prepareJPEG() }
                 if let pinned, pinned.isTerminated || !pinned.isActive { throw ScreenError.capture("Shared app lost focus.") }
                 guard isCurrent(gen), !Task.isCancelled else { return nil }
                 log.frame(step, f)
@@ -655,7 +659,7 @@ import AppKit
                     // Live misreads small text; make it re-read the result from a fresh frame once.
                     log.event("confirm", ["claim": finished])
                     emit(gen, .thinking)
-                    guard let check = await settled(after: batch, around: executor.focus, capture: capture) else { return }
+                    guard let check = await settled(after: batch, around: executor.focus, capture: { await capture(prepare: false) }) else { return }
                     if state.cancelled.contains(id) { continue }
                     if !state.accepts(issued) {
                         let update = steering.joined(separator: " / ")
@@ -693,7 +697,7 @@ import AppKit
                     return
                 }
                 let settleStart = Date()
-                guard let next = await settled(after: batch, around: executor.focus, capture: capture) else { return }
+                guard let next = await settled(after: batch, around: executor.focus, capture: { await capture(prepare: false) }) else { return }
                 if state.cancelled.contains(id) { continue }
                 log.event("settled", ["step": step, "ms": Int(Date().timeIntervalSince(settleStart) * 1000), "bytes": next.jpeg.count])
                 frame = next
@@ -710,9 +714,8 @@ import AppKit
                     said = "\nThe user says: " + steering.joined(separator: " / ") + " — follow this from now on."
                     steering.removeAll()
                 }
-                let output = batch.report + effect + said + displayNote
-                    + "\nCheck the new screenshot for effects before acting. If the latest request is fulfilled call done now. Do only what was requested.\n"
-                    + describe(next)
+                let output = batch.report + effect + said + displayNote + "\nNew " + describe(next)
+                    + "\nEarlier commands may already have taken effect. Look at the new screenshot, then call computer with the next commands, or with done TEXT if the task is complete."
                 displayNote = ""
                 state.remember(id, batch.report)
                 if !voiceMode && !said.isEmpty { state.sentCorrection() }
@@ -761,7 +764,7 @@ import AppKit
                 } else {
                     live.sendText(step == 0
                         ? "Speaking does not act. Call the computer tool now with the commands for this task."
-                        : "If the user's latest request is fulfilled, call computer with done TEXT (the full result in the user's language). Otherwise call computer with the next commands for that request.")
+                        : "If the task is complete, call computer with done TEXT (the full result in the user's language). Otherwise call computer with the next commands.")
                 }
 
             case .closed(let reason):
@@ -774,6 +777,7 @@ import AppKit
                 if executor.pendingOutcome {
                     return fail(gen, "Disconnected after approval. Check the result before making another request.")
                 }
+                if reason == "Screenshot encoding failed." { return fail(gen, reason) }
                 if reason == "Audio device changed. Restart voice." { return fail(gen, reason) }
                 if lower.contains("microphone upload") { return fail(gen, "Audio upload stalled. Restart voice to reconnect.") }
                 return fail(gen, connected ? "Connection lost" : "Couldn’t connect to OpenDive")

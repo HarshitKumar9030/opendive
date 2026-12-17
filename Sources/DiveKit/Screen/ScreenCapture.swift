@@ -9,6 +9,11 @@ public struct Frame: Sendable {
     /// JPEG for the model, encoded on first use. Settle samples that are only compared
     /// and never sent skip encoding entirely.
     public var jpeg: Data { store.jpeg }
+    /// Warm the shared cache without blocking input or voice callbacks.
+    package func prepareJPEG() async {
+        await Task.detached(priority: .userInitiated) { _ = self.jpeg }.value
+    }
+
     /// The captured pixels, when this frame came from a capture (not decoded from JPEG).
     var image: CGImage? { store.image }
     private let store: FrameStore

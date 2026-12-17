@@ -49,7 +49,7 @@ public final class GeminiLive: LiveTransport, @unchecked Sendable {
         socket.maximumMessageSize = 16 << 20
         let tool: [String: Any] = [
             "name": "computer",
-            "description": "Run OpenDive commands on the user's Mac, one command per line. Returns the result of every line; the results arrive with a fresh screenshot.",
+            "description": "Run OpenDive commands on the user's Mac, one command per line. Returns the result of every line; a fresh screenshot arrives right before the result.",
             "parameters": ["type": "OBJECT", "required": ["commands", "observationID"],
                            "properties": ["observationID": ["type": "STRING", "description": "Copy the observationID from the latest screenshot message."],
                                           "commands": ["type": "STRING", "description": "Command lines separated by newlines."]]],
@@ -102,14 +102,14 @@ public final class GeminiLive: LiveTransport, @unchecked Sendable {
     /// that way is effectively invisible ("I cannot view the screenshot", or invented numbers),
     /// while the same JPEG as clientContent inlineData is read exactly.
     public func sendFrame(_ jpeg: Data, text: String? = nil, turnComplete: Bool = false) {
-        guard !jpeg.isEmpty else { close("Screenshot encoding failed."); return }
         do { sendPacket(try Self.framePacket(jpeg, text: text, turnComplete: turnComplete)) }
-        catch { close("Screenshot packet encoding failed.") }
+        catch { close("Screenshot encoding failed.") }
     }
 
     // Standard unwrapped base64 contains no quotes, backslashes or control bytes.
     // Append it directly instead of escaping and copying the largest field as JSON.
     package static func framePacket(_ jpeg: Data, text: String?, turnComplete: Bool) throws -> Data {
+        guard !jpeg.isEmpty else { throw InputError("Screenshot encoding failed.") }
         var packet = Data(#"{"clientContent":{"turns":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/jpeg","data":""#.utf8)
         packet.reserveCapacity(256 + 4 * ((jpeg.count + 2) / 3) + (text?.utf8.count ?? 0))
         packet.append(jpeg.base64EncodedData())
@@ -147,9 +147,14 @@ public final class GeminiLive: LiveTransport, @unchecked Sendable {
             send(["toolResponse": ["functionResponses": [["id": id, "name": "computer", "response": ["output": output]]]]])
             return
         }
+        // Prepare the follow-up before promising a screenshot in a SILENT response.
+        guard let packet = try? Self.framePacket(frame, text: output, turnComplete: true) else {
+            close("Screenshot encoding failed.")
+            return
+        }
         send(["toolResponse": ["functionResponses": [["id": id, "name": "computer",
               "response": ["output": "Commands ran. The results and a new screenshot follow."], "scheduling": "SILENT"]]]])
-        sendFrame(frame, text: output, turnComplete: true)
+        sendPacket(packet)
     }
 
     private func send(_ object: [String: Any], audioBytes: Int = 0) {

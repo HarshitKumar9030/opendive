@@ -3,6 +3,33 @@ import XCTest
 @testable import DiveKit
 
 final class LatencyTests: XCTestCase {
+    func testEmptyScreenshotCannotProduceAFramePacket() {
+        XCTAssertThrowsError(try GeminiLive.framePacket(Data(), text: "result", turnComplete: true))
+    }
+
+    @MainActor func testSlowCaptureDoesNotConsumeStabilityInterval() async {
+        let agent = Agent()
+        agent.settings.settle = 1
+        var batch = BatchResult()
+        batch.touchedDesktop = true
+        batch.results = [LineResult(line: "click 1,1", ok: false, note: nil)]
+        batch.lastActionAt = ProcessInfo.processInfo.systemUptime - 1
+        let start = ProcessInfo.processInfo.systemUptime
+        var finished: TimeInterval?
+        _ = await agent.settled(after: batch, around: nil) {
+            let now = ProcessInfo.processInfo.systemUptime
+            if let finished {
+                XCTAssertGreaterThanOrEqual(now - finished, 0.089)
+                return nil
+            }
+            XCTAssertGreaterThanOrEqual(now - start, 0.119)
+            try? await Task.sleep(nanoseconds: 110_000_000)
+            finished = ProcessInfo.processInfo.systemUptime
+            return Frame(jpeg: Data([1]), pixelSize: .zero, bounds: .zero, displayID: 1, capturedAt: now)
+        }
+        XCTAssertNotNil(finished)
+    }
+
     func testWireFormatRetainsEveryByteAndContext() throws {
         for size in [1, 2, 3, 256, 120_001] {
             let jpeg = Data((0..<size).map { UInt8(truncatingIfNeeded: $0) })
@@ -28,7 +55,7 @@ final class LatencyTests: XCTestCase {
         executor.input.onPointer = { _ in XCTFail("Moved before verification") }
         executor.inspectFrame = { _, _ in XCTFail("Captured for an impossible click"); return frame }
         let batch = await executor.run(["click 500,500", "done sent"], on: frame, step: 1)
-        XCTAssertTrue(batch.report.contains("Separate pointer blocked"), batch.report)
+        XCTAssertTrue(batch.report.contains("Separate pointer requires"), batch.report)
         XCTAssertFalse(batch.touchedDesktop)
         XCTAssertNil(batch.finished)
     }
